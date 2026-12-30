@@ -2,6 +2,11 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.4.4
+
+- Lock, sleep, restart and shut down from the launcher, by typing or from the menu of the bar. Shutting down and restarting ask for a second press.
+- The card with background programs adapts to how many there are.
+
 ## 0.4.3
 
 - Over a full-screen game or video, the Windows key also brings the bar out, so you can close or switch apps without leaving it.

@@ -1,6 +1,6 @@
 //! Centred launcher opened by the Windows key.
 
-use crate::{app::Shared, win, win::tr};
+use crate::{app::Shared, status::glyph, win, win::tr};
 use serde::{Deserialize, Serialize};
 use shell_core::{config::Speed, files, search};
 use shell_ui::{
@@ -26,12 +26,15 @@ use windows::{
 pub const TIMER_CLOSED: usize = 1;
 
 const W: f32 = 640.0;
-const H: f32 = 470.0;
+const H: f32 = 478.0;
 /// Key of the program's own icon.
 const OWN_ICON: &str = "onyx";
 const STUDIO: &str = "onyx-studio.exe";
 const HEAD: f32 = 68.0;
-const FOOT: f32 = 40.0;
+const FOOT: f32 = 48.0;
+/// Buttons at the bottom right, in this order.
+const POWER: [Command; 4] = [Command::Lock, Command::Sleep, Command::Restart, Command::Shutdown];
+const POWER_SIZE: f32 = 32.0;
 const COLS: usize = 6;
 const ROWS: usize = 3;
 const LINES: usize = 7;
@@ -44,10 +47,18 @@ pub enum Command {
     Reload,
     Config,
     Lock,
+    Sleep,
+    Restart,
+    Shutdown,
+    SignOut,
     Speed(Speed),
 }
 
-const COMMANDS: [Command; 8] = [
+const COMMANDS: [Command; 12] = [
+    Command::Shutdown,
+    Command::Restart,
+    Command::Sleep,
+    Command::SignOut,
     Command::Restore,
     Command::Reload,
     Command::Config,
@@ -59,12 +70,16 @@ const COMMANDS: [Command; 8] = [
 ];
 
 impl Command {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Self::Restore => tr("Desactivar Onyx (restaurar Windows)", "Turn off Onyx (restore Windows)"),
             Self::Reload => tr("Recargar ajustes de la barra", "Reload bar settings"),
             Self::Config => "Onyx",
             Self::Lock => tr("Bloquear el equipo", "Lock this PC"),
+            Self::Sleep => tr("Suspender el equipo", "Put this PC to sleep"),
+            Self::Restart => tr("Reiniciar el equipo", "Restart this PC"),
+            Self::Shutdown => tr("Apagar el equipo", "Shut down this PC"),
+            Self::SignOut => tr("Cerrar sesión", "Sign out"),
             Self::Speed(Speed::Slow) => tr("Animaciones: lentas", "Animations: slow"),
             Self::Speed(Speed::Normal) => tr("Animaciones: normales", "Animations: normal"),
             Self::Speed(Speed::Fast) => tr("Animaciones: rápidas", "Animations: fast"),
@@ -77,8 +92,37 @@ impl Command {
     /// Other words that find it.
     fn also(self) -> &'static [&'static str] {
         match self {
+            Self::Lock => &["Bloquear", "Lock"],
+            Self::Sleep => &["Suspender", "Sleep"],
+            Self::Restart => &["Reiniciar", "Restart", "Reboot"],
+            Self::Shutdown => &["Apagar", "Shut down", "Power off"],
+            Self::SignOut => &["Cerrar sesión", "Sign out", "Log off"],
             Self::Config => &["Configurar la barra", "Ajustes de Onyx", "Customize the bar", "Onyx settings"],
             _ => &[],
+        }
+    }
+
+    /// What it asks before going ahead, for the ones that close everything.
+    fn confirm(self) -> Option<&'static str> {
+        match self {
+            Self::Restart => Some(tr("Pulsa otra vez para reiniciar", "Press again to restart")),
+            Self::Shutdown => Some(tr("Pulsa otra vez para apagar", "Press again to shut down")),
+            Self::SignOut => Some(tr("Pulsa otra vez para cerrar sesión", "Press again to sign out")),
+            _ => None,
+        }
+    }
+
+    pub fn icon(self) -> char {
+        match self {
+            Self::Restore => '\u{E7A7}',
+            Self::Reload => '\u{E72C}',
+            Self::Config => '\u{E713}',
+            Self::Lock => '\u{E72E}',
+            Self::Sleep => '\u{E708}',
+            Self::Restart => '\u{E777}',
+            Self::Shutdown => '\u{E7E8}',
+            Self::SignOut => '\u{F3B1}',
+            Self::Speed(_) => '\u{EC4A}',
         }
     }
 
@@ -118,6 +162,10 @@ pub struct Launcher {
     query: Vec<u16>,
     results: Vec<Entry>,
     selected: usize,
+    /// Waiting for a second press.
+    armed: Option<Command>,
+    /// Button of `POWER` under the pointer.
+    power: Option<usize>,
     pub open: bool,
     /// Display it opened on.
     pub monitor: windows::Win32::Graphics::Gdi::HMONITOR,
@@ -155,6 +203,8 @@ impl Launcher {
             query: Vec::new(),
             results: Vec::new(),
             selected: 0,
+            armed: None,
+            power: None,
             open: false,
             monitor: Default::default(),
             chose: false,
@@ -178,6 +228,7 @@ impl Launcher {
         self.monitor = m.handle;
         self.chose = false;
         self.query.clear();
+        self.power = None;
         self.mouse = None;
         self.search(s)?;
         // Newly installed apps show up without a restart.
@@ -286,6 +337,7 @@ impl Launcher {
             hits.into_iter().take(LINES).map(|h| h.1).collect()
         };
         self.selected = 0;
+        self.armed = None;
         for e in &self.results {
             match e {
                 Entry::App(a) => s.want_icon(&a.id, vec![format!("{APPS_FOLDER}{}", a.id)]),
@@ -333,7 +385,9 @@ impl Launcher {
                     Entry::Command(Command::Config) => {
                         (Command::Config.label(), s.icons.get(OWN_ICON).and_then(|i| i.as_ref()))
                     }
-                    Entry::Command(k) => (k.label(), None),
+                    Entry::Command(k) => {
+                        (k.confirm().filter(|_| self.armed == Some(*k)).unwrap_or(k.label()), None)
+                    }
                 };
                 let (at, label, font) = if self.grid() {
                     (
@@ -350,9 +404,7 @@ impl Launcher {
                 };
                 match (icon, e) {
                     (Some(bmp), _) => c.image(bmp, at),
-                    (None, Entry::Command(_)) => {
-                        c.stroke(Rect::new(at.x + 4.0, at.y + 4.0, at.w - 8.0, at.h - 8.0), 6.0, s.accent())?
-                    }
+                    (None, Entry::Command(k)) => glyph(c, k.icon(), at, 18.0, s.accent())?,
                     (None, _) => c.fill(at, 9.0, (1.0, 1.0, 1.0, 0.08))?,
                 }
                 c.text(name, label, font, (1.0, 1.0, 1.0, 0.88))?;
@@ -363,12 +415,29 @@ impl Launcher {
                 c.text(tr("Sin resultados", "No results"), r, font, DIM)?;
             }
 
-            let foot = Rect::new(28.0, H - FOOT, W - 56.0, FOOT - 6.0);
-            let small = |align| Font { size: 11.5, semibold: false, align };
-            c.text(tr("Intro abre · Esc cierra", "Enter opens · Esc closes"), foot, small(Align::Left), DIM)?;
-            let panic = tr("Ctrl+Mayús+Alt+R restaura Windows", "Ctrl+Shift+Alt+R restores Windows");
-            c.text(panic, foot, small(Align::Right), DIM)
-        })?;
+            c.fill(Rect::new(0.0, H - FOOT, W, 1.0), 0.0, (1.0, 1.0, 1.0, 0.08))?;
+            for (i, k) in POWER.iter().enumerate() {
+                let r = power_button(i);
+                let armed = self.armed == Some(*k) && self.power == Some(i);
+                if armed {
+                    c.fill(r, 10.0, (0.93, 0.27, 0.27, 0.95))?;
+                } else if self.power == Some(i) {
+                    c.fill(r, 10.0, (1.0, 1.0, 1.0, 0.13))?;
+                }
+                let alpha = if self.power == Some(i) { 1.0 } else { 0.62 };
+                glyph(c, k.icon(), r, 15.0, (1.0, 1.0, 1.0, alpha))?;
+            }
+            // Says what the button under the pointer does.
+            let note = match self.power.map(|i| POWER[i]) {
+                Some(k) => k.confirm().filter(|_| self.armed == Some(k)).unwrap_or(k.label()),
+                None => tr(
+                    "Intro abre · Esc cierra · Ctrl+Mayús+Alt+R restaura Windows",
+                    "Enter opens · Esc closes · Ctrl+Shift+Alt+R restores Windows",
+                ),
+            };
+            let bright = if self.power.is_some() { (1.0, 1.0, 1.0, 0.85) } else { DIM };
+            let foot = Rect::new(28.0, H - FOOT, W - 60.0 - POWER.len() as f32 * 38.0, FOOT);
+            c.text(note, foot, Font { size: 11.5, semibold: false, align: Align::Left }, bright)        })?;
         if let Some(old) = self.content.take() {
             self.panel.Children()?.Remove(&old.visual)?;
         }
@@ -395,6 +464,10 @@ impl Launcher {
     fn select(&mut self, s: &Shared, i: usize) -> Result<()> {
         if i < self.results.len() && i != self.selected {
             self.selected = i;
+            // Moving away takes back the first press.
+            if self.armed.take().is_some() {
+                return self.paint(s);
+            }
             self.paint_selection(s)?;
         }
         Ok(())
@@ -439,13 +512,43 @@ impl Launcher {
     pub fn mouse(&mut self, s: &Shared, x: i32, y: i32) -> Result<()> {
         let moved = self.mouse.is_some_and(|m| m != (x, y));
         self.mouse = Some((x, y));
+        let power = self.power_at(x, y);
+        if power != self.power {
+            self.power = power;
+            self.armed = None;
+            self.paint(s)?;
+        }
         match self.hit(x, y) {
             Some(i) if moved => self.select(s, i),
             _ => Ok(()),
         }
     }
 
+    fn power_at(&self, x: i32, y: i32) -> Option<usize> {
+        let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
+        (0..POWER.len()).find(|i| power_button(*i).contains(x, y))
+    }
+
+    /// True once it may go ahead: the serious ones need a second press.
+    fn agreed(&mut self, s: &Shared, c: Command) -> Result<bool> {
+        if c.confirm().is_some() && self.armed != Some(c) {
+            self.armed = Some(c);
+            self.paint(s)?;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
     pub fn click(&mut self, s: &Shared, x: i32, y: i32) -> Result<Option<Command>> {
+        if let Some(i) = self.power_at(x, y) {
+            self.power = Some(i);
+            if !self.agreed(s, POWER[i])? {
+                return Ok(None);
+            }
+            self.chose = true;
+            self.hide(s)?;
+            return Ok(Some(POWER[i]));
+        }
         match self.hit(x, y) {
             Some(i) => self.run(s, i),
             None => Ok(None),
@@ -454,6 +557,11 @@ impl Launcher {
 
     fn run(&mut self, s: &Shared, i: usize) -> Result<Option<Command>> {
         let Some(entry) = self.results.get(i).cloned() else { return Ok(None) };
+        if let Entry::Command(c) = entry {
+            if !self.agreed(s, c)? {
+                return Ok(None);
+            }
+        }
         self.chose = true;
         self.hide(s)?;
         match entry {
@@ -468,6 +576,11 @@ impl Launcher {
             }
         }
     }
+}
+
+fn power_button(i: usize) -> Rect {
+    let x = W - 18.0 - (POWER.len() - i) as f32 * 38.0 + 6.0;
+    Rect::new(x, H - FOOT + (FOOT - POWER_SIZE) / 2.0, POWER_SIZE, POWER_SIZE)
 }
 
 fn usage_path() -> std::path::PathBuf {
@@ -510,6 +623,11 @@ mod tests {
             assert_eq!(best(q), Some(Command::Config), "{q}");
         }
         assert_eq!(best("desactivar"), best("restaurar"));
+        for (q, c) in [("apagar", Command::Shutdown), ("reiniciar", Command::Restart), ("suspender", Command::Sleep)] {
+            assert_eq!(best(q), Some(c), "{q}");
+        }
+        // Whatever closes everything asks first.
+        assert!([Command::Shutdown, Command::Restart, Command::SignOut].iter().all(|c| c.confirm().is_some()));
         assert_eq!(best("zzz"), None);
     }
 }

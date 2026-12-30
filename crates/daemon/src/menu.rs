@@ -1,6 +1,6 @@
 //! Right-click menu for the desktop, with one level of submenus.
 
-use crate::{app::Shared, status::glyph, win, win::tr};
+use crate::{app::Shared, launcher::Command, status::glyph, win, win::tr};
 use shell_core::config::{MenuCommand, Pin};
 use shell_ui::{place, push, resize, set_scale, Align, ContainerVisual, Font, Layer, Rect, Scene};
 use win_hooks::{apps, desktop, monitors};
@@ -49,6 +49,7 @@ pub enum Action {
     Unpin(String),
     TaskManager,
     RestoreWindows,
+    Power(Command),
     // On a background program
     TrayOpen(u64),
     TrayShow(String, bool),
@@ -524,7 +525,15 @@ fn bar_entries() -> Vec<Entry> {
         Entry::new('\u{E713}', tr("Configurar la barra", "Customize the bar"), Action::Studio),
         Entry::new('\u{E9D9}', tr("Administrador de tareas", "Task Manager"), Action::TaskManager),
         Entry::line(),
-        Entry::new('\u{E7E8}', tr("Desactivar Onyx", "Turn off Onyx"), Action::RestoreWindows),
+        // Two steps away, so there is no need to ask.
+        Entry::sub(
+            '\u{E7E8}',
+            tr("Apagar o reiniciar", "Shut down or restart"),
+            [Command::Lock, Command::Sleep, Command::SignOut, Command::Restart, Command::Shutdown]
+                .map(|c| Entry::new(c.icon(), c.label(), Action::Power(c)))
+                .into(),
+        ),
+        Entry::new('\u{E7A7}', tr("Desactivar Onyx", "Turn off Onyx"), Action::RestoreWindows),
     ]
 }
 

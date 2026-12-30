@@ -16,6 +16,7 @@ Barra de tareas y lanzador para Windows 11, escritos en Rust. Sustituyen a los d
 - **Arrastra las apps** para ordenarlas. Las ancladas van siempre delante.
 - **Clic derecho en una app de la barra:** nueva ventana, anclar, cerrar o finalizar tarea. El clic central abre otra ventana.
 - **Español e inglés**, se elige en el configurador.
+- **Bloquear, suspender, reiniciar o apagar** desde el lanzador o con clic derecho en una zona vacía de la barra.
 - **Junto al reloj:** iconos de otros programas, red y volumen. La rueda sobre el altavoz cambia el volumen; el clic abre un panel. Bajando la rueda dentro del panel aparece el volumen de cada app. El icono de red muestra tu conexión y las redes wifi cercanas.
 - **Clic derecho en el escritorio:** menú propio en el fondo. Sobre un icono sale el de Windows; con Mayús, también en el fondo.
 - **En los juegos se aparta:** a pantalla completa retira los ganchos de teclado y ratón y las barras, y la tecla Windows abre el Inicio normal. Con navegadores y reproductores de vídeo conocidos, la tecla sigue abriendo Onyx.

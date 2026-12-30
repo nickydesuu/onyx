@@ -41,8 +41,7 @@ const NETS_TOP: f32 = 74.0;
 const NET_H: f32 = 36.0;
 const NETS_SHOWN: usize = 6;
 
-const COLS: usize = 5;
-const CELL: f32 = 42.0;
+const CELL: f32 = 40.0;
 const CAPTION: f32 = 24.0;
 
 const TEXT: Rgba = (1.0, 1.0, 1.0, 0.93);
@@ -210,8 +209,9 @@ impl Flyout {
     fn measure(&self, s: &Shared) -> (f32, f32) {
         match self.open {
             Some(Card::Tray) => {
-                let rows = s.status.overflow().len().div_ceil(COLS);
-                (COLS as f32 * CELL + PAD * 2.0, rows as f32 * CELL + PAD * 2.0 + CAPTION)
+                let n = s.status.overflow().len();
+                let rows = n.div_ceil(tray_cols(n)) as f32;
+                (tray_width(n), rows * CELL + PAD * 2.0 + CAPTION - 4.0)
             }
             _ => (WIDTH, self.settings_link().y + LINK_H + 8.0),
         }
@@ -415,8 +415,10 @@ impl Flyout {
     fn paint_tray(&self, s: &Shared, c: &Canvas) -> Result<()> {
         let (w, h) = self.size;
         let mut caption = "";
-        for (i, t) in s.status.overflow().into_iter().enumerate() {
-            let r = cell(i);
+        let icons = s.status.overflow();
+        let n = icons.len();
+        for (i, t) in icons.into_iter().enumerate() {
+            let r = cell(i, n);
             if self.hovered(r) {
                 caption = t.tip.lines().next().unwrap_or_default();
                 c.fill(Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0), 10.0, HOVER)?;
@@ -434,7 +436,11 @@ impl Flyout {
     pub fn icon_at(&self, s: &Shared, x: i32, y: i32) -> Option<u64> {
         let (x, y) = self.at(x, y);
         (self.open == Some(Card::Tray))
-            .then(|| s.status.overflow().iter().enumerate().find(|(i, _)| cell(*i).contains(x, y)).map(|(_, t)| t.id))
+            .then(|| {
+                let icons = s.status.overflow();
+                let n = icons.len();
+                icons.iter().enumerate().find(|(i, _)| cell(*i, n).contains(x, y)).map(|(_, t)| t.id)
+            })
             .flatten()
     }
 
@@ -566,8 +572,28 @@ fn font(size: f32, align: Align) -> Font {
     Font { size, semibold: false, align }
 }
 
-fn cell(i: usize) -> Rect {
-    Rect::new(PAD + (i % COLS) as f32 * CELL, PAD + (i / COLS) as f32 * CELL, CELL, CELL)
+/// Columns that leave no big holes: one row for a few icons, then two, and so
+/// on, up to six columns.
+fn tray_cols(n: usize) -> usize {
+    match n {
+        0..=4 => n.max(1),
+        5..=8 => n.div_ceil(2),
+        _ => n.div_ceil(3).clamp(4, 6),
+    }
+}
+
+/// Never narrower than three icons, to leave room for the names.
+fn tray_width(n: usize) -> f32 {
+    tray_cols(n).max(3) as f32 * CELL + PAD * 2.0
+}
+
+/// Each row is centred, also the last one if it is not full.
+fn cell(i: usize, n: usize) -> Rect {
+    let cols = tray_cols(n);
+    let row = i / cols;
+    let in_row = cols.min(n - row * cols);
+    let left = (tray_width(n) - in_row as f32 * CELL) / 2.0;
+    Rect::new(left + (i % cols) as f32 * CELL, PAD + row as f32 * CELL, CELL, CELL)
 }
 
 fn speed(bits: u64) -> String {
@@ -580,7 +606,19 @@ fn speed(bits: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::speed;
+    use super::{cell, speed, tray_cols, tray_width};
+
+    #[test]
+    fn tray_card_fits_its_icons() {
+        assert_eq!([1, 3, 4, 6, 8, 9, 12, 18].map(tray_cols), [1, 3, 4, 3, 4, 4, 4, 6]);
+        for n in 1..40 {
+            for i in 0..n {
+                let r = cell(i, n);
+                assert!(r.x >= 0.0 && r.x + r.w <= tray_width(n), "{i} of {n}");
+                assert!((0..i).all(|j| (cell(j, n).x, cell(j, n).y) != (r.x, r.y)), "{i} of {n} overlaps");
+            }
+        }
+    }
 
     #[test]
     fn speeds() {

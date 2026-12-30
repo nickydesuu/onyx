@@ -15,6 +15,7 @@ A minimalist taskbar, launcher and desktop menu for Windows 11, written in Rust.
 - **Launcher on the Windows key.** `Win+E`, `Win+D` and the rest keep working. Over a full-screen game or video, the bar comes out with it.
 - **Drag apps** to put them in the order you like. Pinned ones stay first.
 - **Right-click an app** to open a new window, pin it, close it or end its task. Middle-click opens another window.
+- **Lock, sleep, restart or shut down** from the launcher or by right-clicking an empty part of the bar.
 - **Status area** with other programs' icons, network and volume. Scroll over the speaker to change the volume.
 - **Mixer** with the volume of each app, and a card with your connection and the Wi-Fi networks nearby.
 - **Its own desktop menu**, with room for your own commands.

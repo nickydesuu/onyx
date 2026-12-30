@@ -622,6 +622,11 @@ impl App {
             Command::Lock => {
                 let _ = unsafe { LockWorkStation() };
             }
+            Command::Sleep => win::sleep(),
+            // Without forcing: programs with unsaved work can still ask.
+            Command::Restart => win::shutdown(&["/r", "/t", "0"]),
+            Command::Shutdown => win::shutdown(&["/s", "/hybrid", "/t", "0"]),
+            Command::SignOut => win::shutdown(&["/l"]),
         }
     }
 
@@ -962,6 +967,7 @@ impl App {
             Action::Unpin(key) => self.change_config(|c| c.pin.retain(|p| p.key != key)),
             Action::TaskManager => launcher::open("taskmgr.exe".into()),
             Action::RestoreWindows => self.command(Command::Restore),
+            Action::Power(c) => self.command(c),
             Action::TrayOpen(id) => match tray::owner(id) {
                 // Opening a program again brings its window forward.
                 Some((_, exe)) if !in_windows_folder(&exe) => {

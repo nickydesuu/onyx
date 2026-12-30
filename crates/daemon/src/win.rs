@@ -8,7 +8,9 @@ use windows::{
         Foundation::{COLORREF, HWND, POINT, RECT},
         Globalization::{GetDateFormatEx, GetUserDefaultUILanguage, ENUM_DATE_FORMATS_FLAGS},
         Graphics::Gdi::{CreateRectRgn, GetStockObject, SetWindowRgn, BLACK_BRUSH, HBRUSH},
-        System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime},
+        System::{
+            LibraryLoader::GetModuleHandleW, Power::SetSuspendState, SystemInformation::GetLocalTime,
+        },
         UI::{
             Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
             WindowsAndMessaging::*,
@@ -120,4 +122,20 @@ pub fn set_region(hwnd: HWND, r: Option<RECT>) {
         let region = r.map(|r| CreateRectRgn(r.left, r.top, r.right, r.bottom));
         SetWindowRgn(hwnd, region, true);
     }
+}
+
+/// Same as the buttons of Start. Runs apart, since it takes a moment.
+pub fn shutdown(args: &[&str]) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let system = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into());
+    let program = format!("{system}\\System32\\shutdown.exe");
+    if let Err(e) = std::process::Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).spawn() {
+        crate::log::write(&format!("could not run shutdown: {e}"));
+    }
+}
+
+pub fn sleep() {
+    // Returns when the PC wakes up.
+    std::thread::spawn(|| unsafe { SetSuspendState(false, false, false) });
 }
