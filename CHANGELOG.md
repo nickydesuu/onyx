@@ -1,0 +1,26 @@
+# Changelog
+
+Each section becomes the notes of its release, shown in Onyx Studio before updating.
+
+## 0.3.0
+
+- Mixer: change the volume of each app from the speaker card. Scroll down to open it.
+- Network card with your connection and the Wi-Fi networks nearby.
+- Own menu for background programs, with a switch to keep them always on the bar.
+
+## 0.2.1
+
+- Drag apps to put them in the order you like.
+- One switch in Onyx Studio turns everything on and off.
+- Optional Onyx entry in the Start menu.
+
+## 0.2.0
+
+- The project is now called Onyx, with a new logo.
+- Pin apps, and right-click them to open, close or end them.
+- A dock that is always visible stretches while a window is maximized.
+- English and Spanish.
+
+## 0.1.0
+
+- First public version.

@@ -39,8 +39,11 @@ jobs:
         name: Publish
         # Version 0.1.0 was called appcustom and updates itself by these names.
         run: |
+          version="${{ steps.version.outputs.tag }}"
+          awk -v v="## ${version#v}" '{ sub(/\r$/, "") } $0 == v { on = 1; next } /^## / { on = 0 } on' CHANGELOG.md > target/release/notes.md
+          test -s target/release/notes.md
           cd target/release
           cp onyx.exe appcustom-daemon.exe
           cp onyx-studio.exe appcustom-studio.exe
-          gh release create "${{ steps.version.outputs.tag }}" --target "$GITHUB_SHA" --generate-notes \
+          gh release create "${{ steps.version.outputs.tag }}" --target "$GITHUB_SHA" --notes-file notes.md \
             onyx.exe onyx-studio.exe appcustom-daemon.exe appcustom-studio.exe

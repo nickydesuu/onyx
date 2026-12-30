@@ -164,6 +164,12 @@ impl Launcher {
         self.scale = 0.0;
     }
 
+    /// Start menu entry of a program, if it has one.
+    pub fn find(&self, exe: &str) -> Option<String> {
+        let tail = format!("\\{}", exe.rsplit('\\').next()?.to_lowercase());
+        self.apps.iter().find(|a| a.id.to_lowercase().ends_with(&tail)).map(|a| format!("{APPS_FOLDER}{}", a.id))
+    }
+
     /// Name and shell path of an app on the bar. Programs without an entry in
     /// the Start menu are opened by their file.
     pub fn describe(&self, app_id: Option<&str>, exe: &str) -> (String, String) {

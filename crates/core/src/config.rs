@@ -15,6 +15,8 @@ pub struct Config {
     pub launcher: Launcher,
     pub motion: Motion,
     pub menu: Menu,
+    #[serde(skip_serializing_if = "Tray::is_empty")]
+    pub tray: Tray,
     /// Apps that stay on the bar when they are closed.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pin: Vec<Pin>,
@@ -128,6 +130,34 @@ impl Default for Launcher {
     }
 }
 
+/// Icons of background programs, by file name. They win over the choice made
+/// in Windows settings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tray {
+    /// Always on the bar.
+    pub show: Vec<String>,
+    /// Always behind the arrow.
+    pub hide: Vec<String>,
+}
+
+impl Tray {
+    pub fn is_empty(&self) -> bool {
+        self.show.is_empty() && self.hide.is_empty()
+    }
+
+    pub fn on_bar(&self, exe: &str, windows_choice: bool) -> bool {
+        let has = |l: &[String]| l.iter().any(|e| e.eq_ignore_ascii_case(exe));
+        has(&self.show) || (windows_choice && !has(&self.hide))
+    }
+
+    pub fn set(&mut self, exe: &str, on_bar: bool) {
+        self.show.retain(|e| !e.eq_ignore_ascii_case(exe));
+        self.hide.retain(|e| !e.eq_ignore_ascii_case(exe));
+        if on_bar { &mut self.show } else { &mut self.hide }.push(exe.to_string());
+    }
+}
+
 /// Right-click menu of the desktop.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -199,6 +229,7 @@ impl Default for Config {
             launcher: Launcher::default(),
             motion: Motion::default(),
             menu: Menu::default(),
+            tray: Tray::default(),
             monitor: Vec::new(),
         }
     }
@@ -239,6 +270,9 @@ impl Config {
         // An empty `key = []` would clash with a `[[key]]` block added by hand.
         if self.monitor.is_empty() {
             doc.remove("monitor");
+        }
+        if self.tray.is_empty() {
+            doc.remove("tray");
         }
         if self.pin.is_empty() {
             doc.remove("pin");
@@ -437,6 +471,20 @@ mod tests {
         let text = c.write_into(&text).unwrap();
         assert_eq!(Config::parse(&text).unwrap().pin, [pin("b")]);
         c.pin.clear();
+        assert_eq!(Config::parse(&c.write_into(&text).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn background_icons() {
+        let mut c = Config::default();
+        assert!(c.tray.on_bar("a.exe", true) && !c.tray.on_bar("a.exe", false));
+        c.tray.set("a.exe", true);
+        assert!(c.tray.on_bar("A.exe", false));
+        c.tray.set("a.exe", false);
+        assert!(!c.tray.on_bar("a.exe", true) && c.tray.show.is_empty());
+        let text = c.write_into("").unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), c);
+        c.tray = Tray::default();
         assert_eq!(Config::parse(&c.write_into(&text).unwrap()).unwrap(), c);
     }
 

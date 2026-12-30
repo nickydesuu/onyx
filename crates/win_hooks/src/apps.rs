@@ -114,7 +114,7 @@ fn app_id(hwnd: HWND) -> Option<String> {
     }
 }
 
-fn exe_path(pid: u32) -> Option<String> {
+pub fn exe_path(pid: u32) -> Option<String> {
     unsafe {
         let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
         let mut buf = [0u16; 1024];
@@ -227,18 +227,20 @@ pub fn end(windows: &[HWND]) -> bool {
     let mut pids: Vec<u32> = windows.iter().filter(|h| can_end(**h)).filter_map(|h| owner(*h)).collect();
     pids.sort_unstable();
     pids.dedup();
-    let mut all = true;
-    for pid in pids {
-        all &= unsafe {
-            OpenProcess(PROCESS_TERMINATE, false, pid).and_then(|p| {
-                let r = TerminateProcess(p, 1);
-                let _ = CloseHandle(p);
-                r
-            })
-        }
-        .is_ok();
-    }
-    all
+    // Tries them all, even if one fails.
+    let failed = pids.into_iter().filter(|p| !end_process(*p)).count();
+    failed == 0
+}
+
+pub fn end_process(pid: u32) -> bool {
+    let ended = unsafe {
+        OpenProcess(PROCESS_TERMINATE, false, pid).and_then(|p| {
+            let r = TerminateProcess(p, 1);
+            let _ = CloseHandle(p);
+            r
+        })
+    };
+    ended.is_ok()
 }
 
 static WATCHED: AtomicIsize = AtomicIsize::new(0);

@@ -2,11 +2,11 @@
 
 use crate::{
     bar::{Bar, Click},
-    flyout::{Card, Flyout, Hit},
+    flyout::{self, Card, Flyout, Hit, MixerRow, Wheel},
     guard,
     launcher::{self, Command, Launcher},
     log,
-    menu::{Action, AppInfo, Menu},
+    menu::{Action, AppInfo, Menu, TrayInfo},
     status::{Status, Zone},
     win,
 };
@@ -22,7 +22,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
 };
-use win_hooks::{apps, desktop, keyboard, monitors, mouse, taskbar, tray};
+use win_hooks::{apps, desktop, keyboard, monitors, mouse, network, taskbar, tray};
 use windows::{
     core::{w, Result},
     Win32::{
@@ -303,7 +303,57 @@ impl App {
         if let Some(b) = self.bars.iter().find(|b| b.hwnd == bar) {
             self.holder = bar;
             report(self.flyout.show(&self.shared, card, x, b.top(), b.monitor.rect, b.monitor.scale));
+            if card == Card::Network {
+                unsafe { SetTimer(Some(self.flyout.hwnd), flyout::TIMER_REFRESH, 2500, None) };
+            }
         }
+    }
+
+    /// Reads the sound of every app again, or unfolds the mixer.
+    fn fill_mixer(&mut self) {
+        let Some(audio) = &self.shared.status.audio else { return };
+        let mut rows = Vec::new();
+        for sound in audio.apps() {
+            let name = if sound.exe.is_empty() {
+                win::tr("Sonidos de Windows", "Windows sounds").to_string()
+            } else {
+                self.shared.want_icon(&sound.exe, vec![sound.exe.clone()]);
+                self.launcher.describe(None, &sound.exe).0
+            };
+            rows.push(MixerRow { name, sound });
+        }
+        report(self.flyout.set_mixer(&self.shared, Some(rows)));
+        unsafe { SetTimer(Some(self.flyout.hwnd), flyout::TIMER_REFRESH, 1000, None) };
+    }
+
+    fn toggle_mixer(&mut self) {
+        if self.flyout.mixer_open() {
+            report(self.flyout.set_mixer(&self.shared, None));
+        } else {
+            self.fill_mixer();
+        }
+    }
+
+    /// Our own menu for a background program.
+    fn tray_menu(&mut self, id: u64, bar: Option<(HWND, i32)>) {
+        let Some(t) = self.shared.status.tray.iter().find(|t| t.id == id) else { return };
+        let owner = tray::owner(id);
+        let system = owner.as_ref().is_none_or(|(_, exe)| in_windows_folder(exe));
+        let tip = t.tip.lines().next().unwrap_or_default().trim();
+        let name = match &owner {
+            Some((_, exe)) if !system => self.launcher.describe(None, exe).0,
+            _ if !tip.is_empty() => tip.chars().take(32).collect(),
+            _ => win::tr("esta app", "this app").to_string(),
+        };
+        let info = TrayInfo {
+            id,
+            name,
+            exe: t.exe.clone(),
+            on_bar: t.promoted,
+            process: owner.filter(|_| !system).map(|o| o.0),
+        };
+        self.holder = bar.map_or(self.holder, |b| b.0);
+        report(self.menu.show_tray(&self.shared, win::cursor(), bar.map(|b| b.1), info));
     }
 
     /// One wheel notch is 120 units and changes the volume by 2 points.
@@ -332,6 +382,9 @@ impl App {
             if self.launcher.open {
                 report(self.launcher.paint(&self.shared));
             }
+            if self.flyout.mixer_open() {
+                report(self.flyout.paint(&self.shared));
+            }
         }
     }
 
@@ -348,8 +401,11 @@ impl App {
             Click::Status { zone, x } => match zone {
                 Zone::Volume => self.open_card(Card::Volume, x, bar),
                 Zone::More => self.open_card(Card::Tray, x, bar),
-                // Windows' own list of networks.
-                Zone::Network => launcher::open("ms-availablenetworks:".into()),
+                Zone::Network => {
+                    self.shared.status.network_monitor.look_around(true);
+                    self.flyout.set_network(network::state());
+                    self.open_card(Card::Network, x, bar);
+                }
                 Zone::Tray(_) => {}
             },
             Click::Launcher => self.toggle_launcher(),
@@ -477,8 +533,11 @@ impl App {
                 }
             }
             MSG_NETWORK => {
+                self.flyout.set_network(network::state());
                 if self.shared.status.update_network() {
                     self.status_changed();
+                } else if self.flyout.open == Some(Card::Network) {
+                    report(self.flyout.paint(&self.shared));
                 }
             }
             MSG_RELOAD => self.reload(),
@@ -504,7 +563,7 @@ impl App {
                     }
                     TIMER_WINDOWS => self.refresh(),
                     TIMER_TRAY => {
-                        self.shared.status.update_tray(&self.shared.gfx);
+                        self.shared.status.update_tray(&self.shared.gfx, &self.shared.config.tray);
                         self.status_changed();
                     }
                     TIMER_REBUILD => {
@@ -588,7 +647,15 @@ impl App {
             WM_MOUSELEAVE => report(b.mouse(s, None)),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
                 if let Some(Zone::Tray(id)) = b.zone_at(x, y) {
-                    return tray_click(id, msg);
+                    match msg {
+                        WM_RBUTTONDOWN => {}
+                        WM_RBUTTONUP => {
+                            let top = b.top();
+                            self.tray_menu(id, Some((hwnd, top)));
+                        }
+                        _ => tray_click(id, msg),
+                    }
+                    return;
                 }
                 match msg {
                     WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => b.press(x, y),
@@ -707,6 +774,32 @@ impl App {
             Action::Unpin(key) => self.change_config(|c| c.pin.retain(|p| p.key != key)),
             Action::TaskManager => launcher::open("taskmgr.exe".into()),
             Action::RestoreWindows => self.command(Command::Restore),
+            Action::TrayOpen(id) => match tray::owner(id) {
+                // Opening a program again brings its window forward.
+                Some((_, exe)) if !in_windows_folder(&exe) => {
+                    let listed = self.launcher.find(&exe);
+                    launcher::open(listed.unwrap_or(exe));
+                }
+                _ => {
+                    for b in [tray::Button::LeftDown, tray::Button::LeftUp, tray::Button::LeftDouble, tray::Button::LeftUp] {
+                        tray::click(id, b, at);
+                    }
+                }
+            },
+            Action::TrayShow(exe, on_bar) => {
+                self.change_config(|c| c.tray.set(&exe, on_bar));
+                self.shared.status.update_tray(&self.shared.gfx, &self.shared.config.tray);
+                self.status_changed();
+            }
+            Action::TrayOptions(id) => {
+                tray::click(id, tray::Button::RightDown, at);
+                tray::click(id, tray::Button::RightUp, at);
+            }
+            Action::EndProcess(pid) => {
+                if !apps::end_process(pid) {
+                    log::write("could not end a background program, it may be running as administrator");
+                }
+            }
         }
     }
 
@@ -729,8 +822,13 @@ impl App {
             WM_MOUSELEAVE => report(f.mouse(s, None)),
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
                 if let Some(id) = f.icon_at(s, x, y) {
-                    tray_click(id, msg);
-                    if matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP) {
+                    match msg {
+                        WM_RBUTTONDOWN => {}
+                        // The card closes by itself when the menu takes the focus.
+                        WM_RBUTTONUP => self.tray_menu(id, None),
+                        _ => tray_click(id, msg),
+                    }
+                    if msg == WM_LBUTTONUP {
                         self.close_card();
                     }
                     return;
@@ -738,18 +836,39 @@ impl App {
                 match msg {
                     WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => report(f.press(s, x, y)),
                     WM_LBUTTONUP => {
-                        if f.click(s, x, y) == Some(Hit::SoundSettings) {
-                            self.close_card();
-                            launcher::open("ms-settings:sound".into());
-                        }
+                        let page = match f.click(s, x, y) {
+                            Some(Hit::Mixer) => return self.toggle_mixer(),
+                            Some(Hit::Connect(profile)) => return s.status.network_monitor.connect(profile),
+                            Some(Hit::SoundSettings) => "ms-settings:sound",
+                            Some(Hit::NetworkSettings) => "ms-settings:network-status",
+                            // Windows asks for the password of new networks.
+                            Some(Hit::WindowsNetworks) => "ms-availablenetworks:",
+                            Some(Hit::Icon(_)) | None => return,
+                        };
+                        self.close_card();
+                        launcher::open(page.into());
                     }
                     _ => {}
                 }
             }
-            WM_MOUSEWHEEL if f.open == Some(Card::Volume) => self.scroll_volume((wp.0 >> 16) as i16 as i32),
+            WM_MOUSEWHEEL => {
+                let delta = (wp.0 >> 16) as i16 as i32;
+                match f.wheel(s, delta) {
+                    Wheel::Volume => self.scroll_volume(delta),
+                    Wheel::Mixer => self.toggle_mixer(),
+                    Wheel::Nothing => {}
+                }
+            }
             // Escape
             WM_KEYDOWN if wp.0 == 0x1B => self.close_card(),
             WM_CLOSE => self.close_card(),
+            WM_TIMER if wp.0 == flyout::TIMER_REFRESH => match f.open {
+                Some(Card::Network) => s.status.network_monitor.look_around(false),
+                Some(Card::Volume) if f.mixer_open() => self.fill_mixer(),
+                _ => {
+                    let _ = unsafe { KillTimer(Some(f.hwnd), wp.0) };
+                }
+            },
             WM_TIMER => {
                 let _ = unsafe { KillTimer(Some(f.hwnd), wp.0) };
                 if f.open.is_none() {
@@ -760,6 +879,12 @@ impl App {
         }
         let _ = lp;
     }
+}
+
+/// Parts of Windows itself, which are neither opened nor ended like the rest.
+fn in_windows_folder(exe: &str) -> bool {
+    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()).to_lowercase();
+    exe.to_lowercase().starts_with(&format!("{windows}\\"))
 }
 
 /// Off the main thread: a desktop on OneDrive or a network can be slow.

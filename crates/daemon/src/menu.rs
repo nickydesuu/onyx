@@ -49,6 +49,21 @@ pub enum Action {
     Unpin(String),
     TaskManager,
     RestoreWindows,
+    // On a background program
+    TrayOpen(u64),
+    TrayShow(String, bool),
+    TrayOptions(u64),
+    EndProcess(u32),
+}
+
+/// A background program, as its menu needs it.
+pub struct TrayInfo {
+    pub id: u64,
+    pub name: String,
+    pub exe: String,
+    pub on_bar: bool,
+    /// `None` for parts of Windows, which must not be ended.
+    pub process: Option<u32>,
 }
 
 /// An app of the bar, as its menu needs it.
@@ -286,6 +301,11 @@ impl Menu {
         self.show(s, POINT { x, y: bar_top }, items, Some(bar_top))
     }
 
+    /// Menu of a background program, above the bar or at the pointer.
+    pub fn show_tray(&mut self, s: &Shared, at: POINT, bar_top: Option<i32>, icon: TrayInfo) -> Result<()> {
+        self.show(s, at, tray_entries(icon), bar_top)
+    }
+
     /// Opens at the pointer, or centred above `above`.
     fn show(&mut self, s: &Shared, at: POINT, items: Vec<Entry>, above: Option<i32>) -> Result<()> {
         let Some(m) = monitors::at(at) else { return Ok(()) };
@@ -481,6 +501,20 @@ fn app_entries(app: AppInfo) -> Vec<Entry> {
         list.push(Entry::new('\u{E711}', close, Action::Close(windows.clone())));
         let end = Entry::new('\u{E74D}', tr("Finalizar tarea", "End task"), Action::End(windows));
         list.push(end.enabled(can_end));
+    }
+    list
+}
+
+fn tray_entries(t: TrayInfo) -> Vec<Entry> {
+    let mut list = vec![Entry::new('\u{E8A7}', format!("{} · {}", tr("Abrir", "Open"), t.name), Action::TrayOpen(t.id))];
+    if !t.exe.is_empty() {
+        let show = Action::TrayShow(t.exe, !t.on_bar);
+        list.push(Entry::new('\u{E718}', tr("Siempre a la vista", "Always on the bar"), show).checked(t.on_bar));
+    }
+    list.push(Entry::line());
+    list.push(Entry::new('\u{E712}', tr("Opciones de la app", "Options of the app"), Action::TrayOptions(t.id)));
+    if let Some(pid) = t.process {
+        list.push(Entry::new('\u{E74D}', tr("Finalizar tarea", "End task"), Action::EndProcess(pid)));
     }
     list
 }

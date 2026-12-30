@@ -1,45 +1,91 @@
-//! Small card that opens above the bar: volume, or the extra tray icons.
+//! Card that opens above the bar: volume with its mixer, network, or the extra
+//! tray icons.
 
 use crate::{
     app::Shared,
-    status::{glyph, paint_icon, volume_glyph},
+    status::{glyph, paint_icon, volume_glyph, wifi_glyph},
     win,
     win::tr,
 };
-use shell_ui::{place, push, resize, Align, ContainerVisual, Font, Layer, Rect, Scene};
-use win_hooks::{apps, audio::Volume};
+use shell_ui::{place, push, shape::Shape, Align, Canvas, ContainerVisual, Font, Layer, Rect, Rgba, Scene};
+use win_hooks::{
+    apps,
+    audio::{AppVolume, Volume},
+    network::{Network, State as NetworkState},
+};
 use windows::{
     core::{w, Result},
     Win32::{
         Foundation::{HWND, RECT},
-        UI::{
-            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
-            WindowsAndMessaging::{SetTimer, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST},
-        },
+        UI::WindowsAndMessaging::{SetTimer, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST},
     },
 };
 
-const VOLUME_W: f32 = 300.0;
-const VOLUME_H: f32 = 118.0;
-const SLIDER: Rect = Rect::new(56.0, 44.0, 184.0, 28.0);
+pub const TIMER_CLOSED: usize = 1;
+/// Reads the mixer or the networks again while they are on screen.
+pub const TIMER_REFRESH: usize = 2;
+
+const WIDTH: f32 = 300.0;
+const PAD: f32 = 10.0;
+const RADIUS: f32 = 16.0;
+const LINK_H: f32 = 28.0;
+
+const MASTER: Rect = Rect::new(56.0, 44.0, 184.0, 28.0);
 const MUTE: Rect = Rect::new(14.0, 40.0, 36.0, 36.0);
-const SETTINGS: Rect = Rect::new(12.0, 82.0, VOLUME_W - 24.0, 28.0);
+const MIXER_LINK: Rect = Rect::new(12.0, 82.0, WIDTH - 24.0, LINK_H);
+const APPS_TOP: f32 = 116.0;
+const APP_H: f32 = 46.0;
+const APPS_SHOWN: usize = 5;
+
+const NETS_TOP: f32 = 74.0;
+const NET_H: f32 = 36.0;
+const NETS_SHOWN: usize = 6;
+
 const COLS: usize = 5;
 const CELL: f32 = 42.0;
-const PAD: f32 = 10.0;
 const CAPTION: f32 = 24.0;
-const RADIUS: f32 = 16.0;
+
+const TEXT: Rgba = (1.0, 1.0, 1.0, 0.93);
+const DIM: Rgba = (1.0, 1.0, 1.0, 0.58);
+const HOVER: Rgba = (1.0, 1.0, 1.0, 0.10);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Card {
     Volume,
+    Network,
     Tray,
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub enum Hit {
     Icon(u64),
     SoundSettings,
+    NetworkSettings,
+    /// Joins a network Windows already knows.
+    Connect(String),
+    /// A new network: Windows asks for its password.
+    WindowsNetworks,
+    /// Opens or closes the mixer.
+    Mixer,
+}
+
+/// What the wheel did over the card.
+#[derive(PartialEq, Debug)]
+pub enum Wheel {
+    Volume,
+    Mixer,
+    Nothing,
+}
+
+pub struct MixerRow {
+    pub name: String,
+    pub sound: AppVolume,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Grab {
+    Master,
+    App(usize),
 }
 
 pub struct Flyout {
@@ -47,14 +93,20 @@ pub struct Flyout {
     _scene: Scene,
     panel: ContainerVisual,
     background: ContainerVisual,
+    shape: Option<Shape>,
     content: Option<Layer>,
     pub open: Option<Card>,
+    /// Apps with sound; `None` while the mixer is folded.
+    mixer: Option<Vec<MixerRow>>,
+    network: NetworkState,
+    /// First app or network on screen.
+    scroll: usize,
     scale: f32,
     size: (f32, f32),
     /// Anchor in screen pixels, to grow or shrink in place.
     anchor: (i32, i32, RECT),
     hover: Option<(f32, f32)>,
-    dragging: bool,
+    grab: Option<Grab>,
 }
 
 impl Flyout {
@@ -71,13 +123,17 @@ impl Flyout {
             _scene: scene,
             panel,
             background,
+            shape: None,
             content: None,
             open: None,
+            mixer: None,
+            network: NetworkState::default(),
+            scroll: 0,
             scale: 1.0,
             size: (0.0, 0.0),
             anchor: (0, 0, RECT::default()),
             hover: None,
-            dragging: false,
+            grab: None,
         })
     }
 
@@ -87,7 +143,9 @@ impl Flyout {
         self.scale = scale;
         self.anchor = (x, bottom, monitor);
         self.hover = None;
-        self.dragging = false;
+        self.grab = None;
+        self.mixer = None;
+        self.scroll = 0;
         self.size = (0.0, 0.0);
         self.paint(s)?;
         place(&self.panel, 0.0, 14.0 * scale)?;
@@ -101,28 +159,71 @@ impl Flyout {
     pub fn hide(&mut self, s: &Shared) -> Result<()> {
         if self.open.take().is_some() {
             self.release();
+            self.mixer = None;
             s.gfx.fade(&self.panel, 0.0, 90)?;
-            unsafe { SetTimer(Some(self.hwnd), 1, s.gfx.after(110), None) };
+            unsafe { SetTimer(Some(self.hwnd), TIMER_CLOSED, s.gfx.after(110), None) };
         }
         Ok(())
+    }
+
+    pub fn mixer_open(&self) -> bool {
+        self.mixer.is_some()
+    }
+
+    /// New readings for the mixer; `None` folds it.
+    pub fn set_mixer(&mut self, s: &Shared, rows: Option<Vec<MixerRow>>) -> Result<()> {
+        // The rows must not change under a slider being dragged.
+        if self.grab.is_some() || self.open != Some(Card::Volume) {
+            return Ok(());
+        }
+        self.scroll = self.scroll.min(rows.as_ref().map_or(0, |r| r.len().saturating_sub(APPS_SHOWN)));
+        self.mixer = rows;
+        self.paint(s)
+    }
+
+    pub fn set_network(&mut self, state: NetworkState) {
+        let count = state.wifi.as_ref().map_or(0, Vec::len);
+        self.scroll = self.scroll.min(count.saturating_sub(NETS_SHOWN));
+        self.network = state;
+    }
+
+    fn apps_shown(&self) -> usize {
+        // One row says that nothing is playing.
+        self.mixer.as_ref().map_or(0, |m| m.len().clamp(1, APPS_SHOWN))
+    }
+
+    fn nets_shown(&self) -> usize {
+        self.network.wifi.as_ref().map_or(0, |w| w.len().clamp(1, NETS_SHOWN))
+    }
+
+    /// Link at the bottom of the volume and network cards.
+    fn settings_link(&self) -> Rect {
+        let y = match self.open {
+            Some(Card::Network) if self.network.wifi.is_some() => NETS_TOP + self.nets_shown() as f32 * NET_H + 6.0,
+            Some(Card::Network) => 66.0,
+            _ if self.mixer.is_some() => APPS_TOP + self.apps_shown() as f32 * APP_H + 4.0,
+            _ => MIXER_LINK.y + LINK_H + 2.0,
+        };
+        Rect::new(12.0, y, WIDTH - 24.0, LINK_H)
     }
 
     fn measure(&self, s: &Shared) -> (f32, f32) {
         match self.open {
             Some(Card::Tray) => {
-                let n = s.status.overflow().len();
-                (COLS as f32 * CELL + PAD * 2.0, n.div_ceil(COLS) as f32 * CELL + PAD * 2.0 + CAPTION)
+                let rows = s.status.overflow().len().div_ceil(COLS);
+                (COLS as f32 * CELL + PAD * 2.0, rows as f32 * CELL + PAD * 2.0 + CAPTION)
             }
-            _ => (VOLUME_W, VOLUME_H),
+            _ => (WIDTH, self.settings_link().y + LINK_H + 8.0),
         }
     }
 
+    /// Resizes the window, letting the card grow upwards from the bar.
     fn fit(&mut self, s: &Shared) -> Result<()> {
         let size = self.measure(s);
         if size == self.size {
             return Ok(());
         }
-        self.size = size;
+        let old = std::mem::replace(&mut self.size, size);
         self.content = None;
         let k = self.scale;
         let (w, h) = ((size.0 * k) as i32, (size.1 * k) as i32);
@@ -133,80 +234,197 @@ impl Flyout {
         win::set_rect(self.hwnd, RECT { left, top, right: left + w, bottom: top + h });
 
         let theme = &s.config.theme;
+        let tint = (0.0, 0.0, 0.0, if theme.glass { theme.tint.max(0.5) } else { 1.0 });
+        let (w, h) = (w as f32, h as f32);
+        let shape = s.gfx.shape(w, h, tint, theme.glass, (1.0, 1.0, 1.0, 0.14), 1.0)?;
         // Also drops the old content layer from the tree.
         self.panel.Children()?.RemoveAll()?;
-        push(&self.panel, &self.background)?;
         self.background.Children()?.RemoveAll()?;
-        let mut sheets = Vec::new();
-        if theme.glass {
-            sheets.push(s.gfx.glass()?);
+        push(&self.panel, &self.background)?;
+        push(&self.background, &shape.visual)?;
+        let full = Rect::new(0.0, 0.0, w, h);
+        let before = old.1 * k;
+        let grows = old.0 == size.0 && before < h;
+        if grows {
+            s.gfx.morph(&shape, Rect::new(0.0, h - before, w, before), RADIUS * k, false)?;
         }
-        sheets.push(s.gfx.solid((0.0, 0.0, 0.0, if theme.glass { theme.tint.max(0.5) } else { 1.0 }))?);
-        for sheet in &sheets {
-            resize(sheet, w as f32, h as f32)?;
-            push(&self.background, sheet)?;
-        }
-        s.gfx.round_clip(&self.background, w as f32, h as f32, RADIUS * k)
+        s.gfx.morph(&shape, full, RADIUS * k, grows)?;
+        self.shape = Some(shape);
+        Ok(())
     }
 
-    /// Repaints with the current data, resizing if the number of icons changed.
+    /// Repaints with the current data, resizing if needed.
     pub fn paint(&mut self, s: &Shared) -> Result<()> {
         let Some(card) = self.open else { return Ok(()) };
         self.fit(s)?;
         if self.content.is_none() {
             let layer = s.gfx.layer(self.size.0, self.size.1, self.scale)?;
             push(&self.panel, &layer.visual)?;
+            layer.visual.SetOpacity(0.0)?;
+            s.gfx.fade(&layer.visual, 1.0, 150)?;
             self.content = Some(layer);
         }
         let Some(layer) = &self.content else { return Ok(()) };
-        let (w, h) = self.size;
-        let hovered = |r: Rect| self.hover.is_some_and(|(x, y)| r.contains(x, y));
-        let light = (1.0, 1.0, 1.0, 0.10);
-        s.gfx.draw(layer, |c| {
-            c.stroke(Rect::new(0.0, 0.0, w, h), RADIUS, (1.0, 1.0, 1.0, 0.14))?;
-            match card {
-                Card::Volume => {
-                    let v = s.status.volume.unwrap_or_default();
-                    let device = s.status.audio.as_ref().map(|a| a.device.as_str()).unwrap_or_default();
-                    let font = |size, align| Font { size, semibold: false, align };
-                    c.text(device, Rect::new(18.0, 12.0, w - 36.0, 20.0), font(12.0, Align::Left), (1.0, 1.0, 1.0, 0.6))?;
-                    if hovered(MUTE) {
-                        c.fill(MUTE, 10.0, light)?;
-                    }
-                    glyph(c, volume_glyph(s.status.volume), MUTE, 17.0, (1.0, 1.0, 1.0, 0.95))?;
+        s.gfx.draw(layer, |c| match card {
+            Card::Volume => self.paint_volume(s, c),
+            Card::Network => self.paint_network(c),
+            Card::Tray => self.paint_tray(s, c),
+        })
+    }
 
-                    let mid = SLIDER.y + SLIDER.h / 2.0;
-                    let x = SLIDER.x + SLIDER.w * v.level;
-                    let accent = if v.muted { (1.0, 1.0, 1.0, 0.3) } else { s.accent() };
-                    c.fill(Rect::new(SLIDER.x, mid - 2.5, SLIDER.w, 5.0), 2.5, (1.0, 1.0, 1.0, 0.16))?;
-                    c.fill(Rect::new(SLIDER.x, mid - 2.5, SLIDER.w * v.level, 5.0), 2.5, accent)?;
-                    let r = if self.dragging || hovered(SLIDER) { 8.5 } else { 7.0 };
-                    c.fill(Rect::new(x - r, mid - r, r * 2.0, r * 2.0), r, (1.0, 1.0, 1.0, 1.0))?;
-                    let percent = format!("{}", (v.level * 100.0).round() as u32);
-                    let at = Rect::new(w - 50.0, SLIDER.y, 34.0, SLIDER.h);
-                    c.text(&percent, at, font(14.0, Align::Right), (1.0, 1.0, 1.0, 0.95))?;
+    fn hovered(&self, r: Rect) -> bool {
+        self.hover.is_some_and(|(x, y)| r.contains(x, y))
+    }
 
-                    if hovered(SETTINGS) {
-                        c.fill(SETTINGS, 9.0, light)?;
-                    }
-                    let label = Rect::new(SETTINGS.x + 8.0, SETTINGS.y, SETTINGS.w - 16.0, SETTINGS.h);
-                    c.text(tr("Ajustes de sonido", "Sound settings"), label, font(12.5, Align::Left), (1.0, 1.0, 1.0, 0.75))
+    /// A row that reacts to the pointer, with an optional arrow at its end.
+    fn link(&self, c: &Canvas, r: Rect, text: &str, arrow: Option<char>) -> Result<()> {
+        if self.hovered(r) {
+            c.fill(r, 9.0, HOVER)?;
+        }
+        let label = Rect::new(r.x + 8.0, r.y, r.w - 40.0, r.h);
+        c.text(text, label, font(12.5, Align::Left), (1.0, 1.0, 1.0, 0.78))?;
+        match arrow {
+            Some(a) => glyph(c, a, Rect::new(r.x + r.w - 28.0, r.y, 20.0, r.h), 9.5, DIM),
+            None => Ok(()),
+        }
+    }
+
+    fn slider(&self, s: &Shared, c: &Canvas, r: Rect, level: f32, muted: bool, held: bool) -> Result<()> {
+        let mid = r.y + r.h / 2.0;
+        let x = r.x + r.w * level;
+        let color = if muted { (1.0, 1.0, 1.0, 0.3) } else { s.accent() };
+        c.fill(Rect::new(r.x, mid - 2.5, r.w, 5.0), 2.5, (1.0, 1.0, 1.0, 0.16))?;
+        c.fill(Rect::new(r.x, mid - 2.5, r.w * level, 5.0), 2.5, color)?;
+        let knob = if held || self.hovered(r) { 8.5 } else { 7.0 };
+        c.fill(Rect::new(x - knob, mid - knob, knob * 2.0, knob * 2.0), knob, (1.0, 1.0, 1.0, 1.0))?;
+        let number = format!("{}", (level * 100.0).round() as u32);
+        c.text(&number, Rect::new(WIDTH - 50.0, r.y, 34.0, r.h), font(13.0, Align::Right), TEXT)
+    }
+
+    fn paint_volume(&self, s: &Shared, c: &Canvas) -> Result<()> {
+        let v = s.status.volume.unwrap_or_default();
+        let device = s.status.audio.as_ref().map(|a| a.device.as_str()).unwrap_or_default();
+        c.text(device, Rect::new(18.0, 12.0, WIDTH - 36.0, 20.0), font(12.0, Align::Left), DIM)?;
+        if self.hovered(MUTE) {
+            c.fill(MUTE, 10.0, HOVER)?;
+        }
+        glyph(c, volume_glyph(s.status.volume), MUTE, 17.0, TEXT)?;
+        self.slider(s, c, MASTER, v.level, v.muted, self.grab == Some(Grab::Master))?;
+
+        let arrow = if self.mixer.is_some() { '\u{E70E}' } else { '\u{E70D}' };
+        self.link(c, MIXER_LINK, tr("Volumen de cada app", "Volume of each app"), Some(arrow))?;
+        if let Some(rows) = &self.mixer {
+            if rows.is_empty() {
+                let r = Rect::new(20.0, APPS_TOP, WIDTH - 40.0, APP_H);
+                c.text(tr("Ninguna app tiene sonido", "No app is playing sound"), r, font(12.5, Align::Left), DIM)?;
+            }
+            for (i, row) in rows.iter().enumerate().skip(self.scroll).take(APPS_SHOWN) {
+                let (button, slider) = self.app_rects(i);
+                if self.hovered(button) {
+                    c.fill(button, 10.0, HOVER)?;
                 }
-                Card::Tray => {
-                    let mut caption = "";
-                    for (i, t) in s.status.overflow().into_iter().enumerate() {
-                        let r = cell(i);
-                        if hovered(r) {
-                            caption = t.tip.lines().next().unwrap_or_default();
-                            c.fill(Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0), 10.0, light)?;
-                        }
-                        paint_icon(c, t, r);
-                    }
-                    let r = Rect::new(PAD, h - CAPTION - 6.0, w - PAD * 2.0, CAPTION);
-                    c.text(caption, r, Font { size: 11.5, semibold: false, align: Align::Center }, (1.0, 1.0, 1.0, 0.7))
+                let icon = Rect::new(button.x + 8.0, button.y + 8.0, 20.0, 20.0);
+                match s.icons.get(&row.sound.exe).and_then(|i| i.as_ref()) {
+                    Some(bmp) => c.image(bmp, icon),
+                    None => glyph(c, '\u{E7F6}', button, 15.0, DIM)?,
+                }
+                if row.sound.muted {
+                    glyph(c, '\u{E74F}', Rect::new(icon.x + 10.0, icon.y + 9.0, 14.0, 14.0), 11.0, (1.0, 0.55, 0.5, 1.0))?;
+                }
+                let name = Rect::new(slider.x, slider.y - 16.0, slider.w, 16.0);
+                c.text(&row.name, name, font(11.5, Align::Left), (1.0, 1.0, 1.0, 0.7))?;
+                self.slider(s, c, slider, row.sound.level, row.sound.muted, self.grab == Some(Grab::App(i)))?;
+            }
+            self.scrollbar(c, rows.len(), APPS_SHOWN, APPS_TOP, APP_H)?;
+        }
+        self.link(c, self.settings_link(), tr("Ajustes de sonido", "Sound settings"), None)
+    }
+
+    fn scrollbar(&self, c: &Canvas, total: usize, shown: usize, top: f32, row: f32) -> Result<()> {
+        if total <= shown {
+            return Ok(());
+        }
+        let height = shown as f32 * row - 8.0;
+        let part = shown as f32 / total as f32;
+        let y = top + 4.0 + height * self.scroll as f32 / total as f32;
+        c.fill(Rect::new(WIDTH - 7.0, y, 3.0, height * part), 1.5, (1.0, 1.0, 1.0, 0.25))
+    }
+
+    /// Mute button and slider of an app of the mixer.
+    fn app_rects(&self, i: usize) -> (Rect, Rect) {
+        let y = APPS_TOP + (i - self.scroll) as f32 * APP_H;
+        (Rect::new(14.0, y + 5.0, 36.0, 36.0), Rect::new(MASTER.x, y + 20.0, MASTER.w, 20.0))
+    }
+
+    fn paint_network(&self, c: &Canvas) -> Result<()> {
+        let n = &self.network;
+        let icon = match n.now {
+            Network::Wired => '\u{E839}',
+            Network::Wifi(b) => wifi_glyph(b),
+            Network::Offline => '\u{F384}',
+        };
+        glyph(c, icon, Rect::new(16.0, 16.0, 34.0, 34.0), 21.0, TEXT)?;
+        let title = match n.now {
+            Network::Offline => tr("Sin conexión", "Offline"),
+            _ => n.details.name.as_str(),
+        };
+        let big = Font { size: 14.0, semibold: true, align: Align::Left };
+        c.text(title, Rect::new(60.0, 14.0, WIDTH - 78.0, 20.0), big, TEXT)?;
+        let kind = match n.now {
+            Network::Wired => tr("Por cable", "Wired"),
+            Network::Wifi(_) => "Wi-Fi",
+            Network::Offline => "",
+        };
+        let parts = [kind.to_string(), speed(n.details.speed), n.details.address.clone()];
+        let line = parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" · ");
+        c.text(&line, Rect::new(60.0, 34.0, WIDTH - 78.0, 18.0), font(11.5, Align::Left), DIM)?;
+
+        if let Some(list) = &n.wifi {
+            c.fill(Rect::new(18.0, 64.0, WIDTH - 36.0, 1.0), 0.0, HOVER)?;
+            if list.is_empty() {
+                let r = Rect::new(20.0, NETS_TOP, WIDTH - 40.0, NET_H);
+                c.text(tr("Wi-Fi apagado o sin redes cerca", "Wi-Fi is off or no networks nearby"), r, font(12.5, Align::Left), DIM)?;
+            }
+            for (i, w) in list.iter().enumerate().skip(self.scroll).take(NETS_SHOWN) {
+                let r = self.net_rect(i);
+                if self.hovered(r) {
+                    c.fill(r, 9.0, HOVER)?;
+                }
+                let color = if w.connected { TEXT } else { (1.0, 1.0, 1.0, 0.82) };
+                glyph(c, wifi_glyph(w.bars), Rect::new(r.x + 6.0, r.y, 24.0, r.h), 15.0, color)?;
+                c.text(&w.name, Rect::new(r.x + 40.0, r.y, r.w - 150.0, r.h), font(13.0, Align::Left), color)?;
+                let note = match (w.connected, &w.profile) {
+                    (true, _) => tr("Conectada", "Connected"),
+                    (_, Some(_)) => tr("Guardada", "Saved"),
+                    _ => "",
+                };
+                c.text(note, Rect::new(r.x + r.w - 108.0, r.y, 78.0, r.h), font(11.0, Align::Right), DIM)?;
+                if w.secure {
+                    glyph(c, '\u{E72E}', Rect::new(r.x + r.w - 26.0, r.y, 18.0, r.h), 10.5, DIM)?;
                 }
             }
-        })
+            self.scrollbar(c, list.len(), NETS_SHOWN, NETS_TOP, NET_H)?;
+        }
+        self.link(c, self.settings_link(), tr("Ajustes de red", "Network settings"), None)
+    }
+
+    fn net_rect(&self, i: usize) -> Rect {
+        Rect::new(12.0, NETS_TOP + (i - self.scroll) as f32 * NET_H, WIDTH - 24.0, NET_H)
+    }
+
+    fn paint_tray(&self, s: &Shared, c: &Canvas) -> Result<()> {
+        let (w, h) = self.size;
+        let mut caption = "";
+        for (i, t) in s.status.overflow().into_iter().enumerate() {
+            let r = cell(i);
+            if self.hovered(r) {
+                caption = t.tip.lines().next().unwrap_or_default();
+                c.fill(Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0), 10.0, HOVER)?;
+            }
+            paint_icon(c, t, r);
+        }
+        let r = Rect::new(PAD, h - CAPTION - 6.0, w - PAD * 2.0, CAPTION);
+        c.text(caption, r, font(11.5, Align::Center), (1.0, 1.0, 1.0, 0.7))
     }
 
     fn at(&self, x: i32, y: i32) -> (f32, f32) {
@@ -220,39 +438,60 @@ impl Flyout {
             .flatten()
     }
 
+    fn app_at(&self, test: impl Fn(Rect, Rect) -> bool) -> Option<usize> {
+        let last = self.mixer.as_ref()?.len().min(self.scroll + APPS_SHOWN);
+        (self.scroll..last).find(|i| {
+            let (button, slider) = self.app_rects(*i);
+            test(button, slider)
+        })
+    }
+
     pub fn mouse(&mut self, s: &Shared, at: Option<(i32, i32)>) -> Result<()> {
         self.hover = at.map(|(x, y)| self.at(x, y));
-        if self.dragging {
-            self.drag(s);
-        }
+        self.drag(s);
         self.paint(s)
     }
 
     pub fn press(&mut self, s: &Shared, x: i32, y: i32) -> Result<()> {
         let (x, y) = self.at(x, y);
         self.hover = Some((x, y));
-        let near = Rect::new(SLIDER.x - 10.0, SLIDER.y, SLIDER.w + 20.0, SLIDER.h);
-        if self.open == Some(Card::Volume) && near.contains(x, y) {
-            self.dragging = true;
-            unsafe { SetCapture(self.hwnd) };
+        if self.open != Some(Card::Volume) {
+            return Ok(());
+        }
+        let near = |r: Rect| Rect::new(r.x - 10.0, r.y, r.w + 20.0, r.h).contains(x, y);
+        self.grab = if near(MASTER) { Some(Grab::Master) } else { self.app_at(|_, r| near(r)).map(Grab::App) };
+        if self.grab.is_some() {
+            win::capture_mouse(self.hwnd);
             self.drag(s);
+            self.paint(s)?;
         }
         Ok(())
     }
 
-    fn drag(&self, s: &Shared) {
-        if let (Some((x, _)), Some(a)) = (self.hover, &s.status.audio) {
-            a.set_level((x - SLIDER.x) / SLIDER.w);
-            if s.status.volume.is_some_and(|v| v.muted) {
-                a.set_muted(false);
+    fn drag(&mut self, s: &Shared) {
+        let (Some(grab), Some((x, _)), Some(audio)) = (self.grab, self.hover, &s.status.audio) else { return };
+        let level = ((x - MASTER.x) / MASTER.w).clamp(0.0, 1.0);
+        match grab {
+            Grab::Master => {
+                audio.set_level(level);
+                if s.status.volume.is_some_and(|v| v.muted) {
+                    audio.set_muted(false);
+                }
+            }
+            Grab::App(i) => {
+                if let Some(row) = self.mixer.as_mut().and_then(|m| m.get_mut(i)) {
+                    row.sound.level = level;
+                    row.sound.muted = false;
+                    audio.set_app(&row.sound);
+                }
             }
         }
     }
 
     pub fn release(&mut self) -> bool {
-        let was = std::mem::take(&mut self.dragging);
+        let was = self.grab.take().is_some();
         if was {
-            let _ = unsafe { ReleaseCapture() };
+            win::release_mouse();
         }
         was
     }
@@ -263,19 +502,89 @@ impl Flyout {
             return None;
         }
         let (fx, fy) = self.at(x, y);
+        let on = |r: Rect| r.contains(fx, fy);
         match self.open? {
             Card::Tray => self.icon_at(s, x, y).map(Hit::Icon),
-            Card::Volume if MUTE.contains(fx, fy) => {
+            Card::Volume if on(MUTE) => {
                 if let (Some(a), Some(Volume { muted, .. })) = (&s.status.audio, s.status.volume) {
                     a.set_muted(!muted);
                 }
                 None
             }
-            Card::Volume => SETTINGS.contains(fx, fy).then_some(Hit::SoundSettings),
+            Card::Volume if on(MIXER_LINK) => Some(Hit::Mixer),
+            Card::Volume if on(self.settings_link()) => Some(Hit::SoundSettings),
+            Card::Volume => {
+                let i = self.app_at(|button, _| on(button))?;
+                let row = self.mixer.as_mut()?.get_mut(i)?;
+                row.sound.muted = !row.sound.muted;
+                if let Some(a) = &s.status.audio {
+                    a.set_app(&row.sound);
+                }
+                let _ = self.paint(s);
+                None
+            }
+            Card::Network if on(self.settings_link()) => Some(Hit::NetworkSettings),
+            Card::Network => {
+                let list = self.network.wifi.as_ref()?;
+                let last = list.len().min(self.scroll + NETS_SHOWN);
+                let n = &list[(self.scroll..last).find(|i| on(self.net_rect(*i)))?];
+                match &n.profile {
+                    _ if n.connected => None,
+                    Some(p) => Some(Hit::Connect(p.clone())),
+                    None => Some(Hit::WindowsNetworks),
+                }
+            }
         }
     }
+
+    /// Over the main slider the wheel changes the volume. Elsewhere it unfolds
+    /// the mixer, moves through the list, and folds the mixer at the top.
+    pub fn wheel(&mut self, s: &Shared, delta: i32) -> Wheel {
+        let down = delta < 0;
+        let (total, shown) = match self.open {
+            Some(Card::Volume) => {
+                if self.hover.is_some_and(|(_, y)| y < MIXER_LINK.y) {
+                    return Wheel::Volume;
+                }
+                match &self.mixer {
+                    None => return if down { Wheel::Mixer } else { Wheel::Nothing },
+                    Some(_) if !down && self.scroll == 0 => return Wheel::Mixer,
+                    Some(m) => (m.len(), APPS_SHOWN),
+                }
+            }
+            Some(Card::Network) => (self.network.wifi.as_ref().map_or(0, Vec::len), NETS_SHOWN),
+            _ => return Wheel::Nothing,
+        };
+        let most = total.saturating_sub(shown);
+        self.scroll = if down { (self.scroll + 1).min(most) } else { self.scroll.saturating_sub(1) };
+        let _ = self.paint(s);
+        Wheel::Nothing
+    }
+}
+
+fn font(size: f32, align: Align) -> Font {
+    Font { size, semibold: false, align }
 }
 
 fn cell(i: usize) -> Rect {
     Rect::new(PAD + (i % COLS) as f32 * CELL, PAD + (i / COLS) as f32 * CELL, CELL, CELL)
+}
+
+fn speed(bits: u64) -> String {
+    match bits as f64 / 1e6 {
+        m if m < 1.0 => String::new(),
+        m if m < 1000.0 => format!("{m:.0} Mbps"),
+        m => format!("{} Gbps", (m / 100.0).round() / 10.0),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::speed;
+
+    #[test]
+    fn speeds() {
+        let all = [0, 54_000_000, 1_000_000_000, 2_500_000_000].map(speed);
+        assert_eq!(all, ["", "54 Mbps", "1 Gbps", "2.5 Gbps"]);
+    }
 }

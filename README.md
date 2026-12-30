@@ -16,6 +16,7 @@ A minimalist taskbar, launcher and desktop menu for Windows 11, written in Rust.
 - **Drag apps** to put them in the order you like. Pinned ones stay first.
 - **Right-click an app** to open a new window, pin it, close it or end its task. Middle-click opens another window.
 - **Status area** with other programs' icons, network and volume. Scroll over the speaker to change the volume.
+- **Mixer** with the volume of each app, and a card with your connection and the Wi-Fi networks nearby.
 - **Its own desktop menu**, with room for your own commands.
 - **Onyx Studio**, a visual editor that applies every change to the real bar at once. Nothing stays running when you close it.
 - **English and Spanish.**
@@ -66,7 +67,7 @@ cargo test --workspace
 cargo build --release
 ```
 
-Pushing to `main` with a new `version` in `Cargo.toml` publishes a release. The design notes are in [docs/DISENO.md](docs/DISENO.md), in Spanish.
+Pushing to `main` with a new `version` in `Cargo.toml` and its section in `CHANGELOG.md` publishes a release. The design notes are in [docs/DISENO.md](docs/DISENO.md), in Spanish.
 
 ## License
 

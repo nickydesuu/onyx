@@ -1,5 +1,6 @@
 //! The area next to the clock: other programs' icons, network and volume.
 
+use shell_core::config::Tray;
 use shell_ui::{Align, Bitmap, Canvas, Font, Gfx, Rect};
 use std::collections::HashMap;
 use win_hooks::{
@@ -25,6 +26,8 @@ pub enum Zone {
 pub struct TrayView {
     pub id: u64,
     pub tip: String,
+    pub exe: String,
+    /// On the bar instead of behind the arrow.
     pub promoted: bool,
     bitmap: Bitmap,
 }
@@ -33,7 +36,7 @@ pub struct Status {
     pub audio: Option<Audio>,
     pub volume: Option<Volume>,
     pub network: Network,
-    network_monitor: network::Monitor,
+    pub network_monitor: network::Monitor,
     pub tray: Vec<TrayView>,
     bitmaps: HashMap<u64, (u64, Bitmap)>,
 }
@@ -71,7 +74,7 @@ impl Status {
         self.network_monitor.refresh();
     }
 
-    pub fn update_tray(&mut self, gfx: &Gfx) {
+    pub fn update_tray(&mut self, gfx: &Gfx, choice: &Tray) {
         let mut old = std::mem::take(&mut self.bitmaps);
         self.tray.clear();
         for icon in tray::icons() {
@@ -84,7 +87,8 @@ impl Status {
                 },
             };
             self.bitmaps.insert(icon.id, (icon.revision, bitmap.clone()));
-            self.tray.push(TrayView { id: icon.id, tip: icon.tip, promoted: icon.promoted, bitmap });
+            let promoted = choice.on_bar(&icon.exe, icon.promoted);
+            self.tray.push(TrayView { id: icon.id, tip: icon.tip, exe: icon.exe, promoted, bitmap });
         }
     }
 
@@ -122,13 +126,7 @@ impl Status {
                 Network::Wifi(bars) => {
                     // The full symbol stays dimmed behind the current strength.
                     glyph(c, '\u{E701}', r, 15.0, (1.0, 1.0, 1.0, 0.28))?;
-                    let g = match bars {
-                        0 | 1 => '\u{E872}',
-                        2 => '\u{E873}',
-                        3 => '\u{E874}',
-                        _ => '\u{E701}',
-                    };
-                    glyph(c, g, r, 15.0, GLYPH)
+                    glyph(c, wifi_glyph(bars), r, 15.0, GLYPH)
                 }
             },
             Zone::Volume => glyph(c, volume_glyph(self.volume), r, 15.0, GLYPH),
@@ -138,6 +136,15 @@ impl Status {
 
 pub fn paint_icon(c: &Canvas, t: &TrayView, r: Rect) {
     c.image(&t.bitmap, Rect::new(r.x + (r.w - ICON) / 2.0, r.y + (r.h - ICON) / 2.0, ICON, ICON));
+}
+
+pub fn wifi_glyph(bars: u8) -> char {
+    match bars {
+        0 | 1 => '\u{E872}',
+        2 => '\u{E873}',
+        3 => '\u{E874}',
+        _ => '\u{E701}',
+    }
 }
 
 pub fn volume_glyph(v: Option<Volume>) -> char {

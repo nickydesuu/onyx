@@ -58,6 +58,8 @@ pub struct TrayIcon {
     pub pixels: Vec<u8>,
     pub tip: String,
     pub hidden: bool,
+    /// File name of its program, in lower case.
+    pub exe: String,
     /// The user chose "always show" for it in Windows settings.
     pub promoted: bool,
     hwnd: isize,
@@ -301,6 +303,7 @@ fn apply(n: Notify) -> bool {
                 pixels: Vec::new(),
                 tip: String::new(),
                 hidden: false,
+                exe: exe_name(HWND(n.hwnd as *mut _)).unwrap_or_default(),
                 promoted: is_promoted(HWND(n.hwnd as *mut _), n.uid),
                 hwnd: n.hwnd,
                 uid: n.uid,
@@ -465,6 +468,14 @@ fn exe_name(hwnd: HWND) -> Option<String> {
         ok.ok()?;
         String::from_utf16_lossy(&buf[..len as usize]).to_lowercase().rsplit('\\').next().map(str::to_string)
     }
+}
+
+/// Process and program file behind an icon.
+pub fn owner(id: u64) -> Option<(u32, String)> {
+    let hwnd = ICONS.lock().ok()?.iter().find(|i| i.id == id)?.hwnd;
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid)) };
+    Some((pid, crate::apps::exe_path(pid)?))
 }
 
 /// Tells the owner that its icon was clicked at `at` (screen pixels).
