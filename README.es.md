@@ -37,7 +37,7 @@ Descarga `onyx.exe` y `onyx-studio.exe` de [Releases](https://github.com/nickyde
 
 Para actualizar, abre el configurador y ve a **Actualizaciones**.
 
-**Juegos con antitrampas:** Onyx los detecta solo, se apaga entero mientras están abiertos y vuelve al cerrarlos. Entretanto queda un proceso mínimo que no escucha nada. Ninguna detección es perfecta: si alguno se escapa, añádelo en la página Juegos del configurador.
+**Juegos con antitrampas:** Onyx los detecta solo. Mientras están abiertos sigue a la vista, pero deja de escuchar el teclado y el ratón y no simula ninguna tecla. La tecla Windows sigue abriendo el lanzador: Windows avisa y Onyx ocupa el sitio de su Inicio. Si prefieres lo más seguro, en la página Juegos puedes hacer que se apague entero hasta que cierres el juego. Ninguna detección es perfecta: si alguno se escapa, añádelo en la página Juegos del configurador.
 
 ## Compilar
 

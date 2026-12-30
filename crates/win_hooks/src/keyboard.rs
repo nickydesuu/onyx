@@ -35,6 +35,7 @@ static MESSAGE: AtomicU32 = AtomicU32::new(0);
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static INJECTOR: AtomicU32 = AtomicU32::new(0);
 static ENABLED: AtomicBool = AtomicBool::new(true);
+static MAY_INJECT: AtomicBool = AtomicBool::new(true);
 
 thread_local! {
     static STATE: RefCell<WinKey> = const { RefCell::new(WinKey::new()) };
@@ -171,8 +172,16 @@ fn send(keys: &[(VIRTUAL_KEY, bool)]) -> bool {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) == inputs.len() as u32 }
 }
 
+/// With `false`, nothing here ever simulates a key.
+pub fn allow_injection(on: bool) {
+    MAY_INJECT.store(on, Relaxed);
+}
+
 /// Injects a harmless key so Windows lets this process take the foreground.
 pub fn claim_input() {
+    if !MAY_INJECT.load(Relaxed) {
+        return;
+    }
     send(&[(VIRTUAL_KEY(VK_MASK), false), (VIRTUAL_KEY(VK_MASK), true)]);
 }
 

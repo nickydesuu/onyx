@@ -11,7 +11,7 @@ use crate::{
     win,
 };
 use shell_core::{
-    config::{Config, Pin},
+    config::{Config, GameMode, Pin},
     files, lang,
 };
 use shell_ui::{
@@ -51,12 +51,14 @@ const MSG_NETWORK: u32 = WM_APP + 16;
 const MSG_TRAY: u32 = WM_APP + 17;
 const MSG_RELOAD: u32 = WM_APP + 18;
 const MSG_MENU: u32 = WM_APP + 19;
+const MSG_START: u32 = WM_APP + 20;
 
 const TIMER_CLOCK: usize = 1;
 const TIMER_WINDOWS: usize = 2;
 const TIMER_REBUILD: usize = 3;
 const TIMER_TRAY: usize = 4;
 const TIMER_GAMES: usize = 5;
+const TIMER_FRONT: usize = 6;
 
 const ICON_PX: u32 = 64;
 
@@ -106,6 +108,14 @@ struct App {
     holder: HWND,
     /// A game with an anti-cheat is open and we are on our way out.
     leaving: bool,
+    /// Present while a game is open and we stay without listening.
+    quiet: Option<apps::StartWatch>,
+    /// Checks in a row without any game.
+    clear: u8,
+    /// Attempts left to bring the launcher in front of Start.
+    tries: u8,
+    /// When the launcher last lost the focus.
+    launcher_left: std::time::Instant,
     /// Full-screen game or video on top.
     covered: Option<apps::Fullscreen>,
 }
@@ -170,6 +180,10 @@ pub fn run() -> Result<()> {
             zoom: None,
             holder: HWND::default(),
             leaving: false,
+            quiet: None,
+            clear: 0,
+            tries: 0,
+            launcher_left: std::time::Instant::now(),
             covered: None,
         };
 
@@ -185,6 +199,10 @@ pub fn run() -> Result<()> {
         }
         app.take_over();
         app.build_bars();
+        // Before the first hook is installed.
+        if let Some(name) = games::running(&app.shared.config.games.list) {
+            app.game_open(&name);
+        }
         APP.set(Some(app));
 
         tray::start(control, MSG_TRAY);
@@ -272,7 +290,7 @@ impl App {
                 });
             }
         }
-        let free = self.covered.is_none_or(|f| f.video);
+        let free = self.quiet.is_none() && self.covered.is_none_or(|f| f.video);
         keyboard::set_enabled(free && self.shared.config.launcher.win_key);
         mouse::set_enabled(free && self.shared.config.menu.enabled);
         let covered = self.covered.map(|f| f.monitor);
@@ -282,23 +300,46 @@ impl App {
         }
         self.windows = list;
         if let Some(name) = games::among(&self.windows, &self.shared.config.games.list) {
-            self.make_way(&name);
+            self.game_open(&name);
         }
     }
 
-    /// Turns everything off until the game closes.
-    fn make_way(&mut self, game: &str) {
-        if self.leaving || !self.shared.config.games.pause {
+    /// Stops listening at once, or turns off, as the settings say.
+    fn game_open(&mut self, game: &str) {
+        self.clear = 0;
+        if self.leaving {
             return;
         }
+        keyboard::set_enabled(false);
+        mouse::set_enabled(false);
+        if self.shared.config.games.mode == GameMode::Quiet {
+            if self.quiet.is_none() {
+                log::write(&format!("{game} is open, staying without listening"));
+                keyboard::allow_injection(false);
+                self.quiet = apps::StartWatch::new(self.control, MSG_START);
+            }
+            return;
+        }
+        self.quiet = None;
         if guard::pause() {
             self.leaving = true;
             log::write(&format!("{game} is open, turning off until it closes"));
-            keyboard::set_enabled(false);
-            mouse::set_enabled(false);
             self.command(Command::Restore);
         } else {
             log::write("could not start the process that waits for games");
+        }
+    }
+
+    /// Games close and open windows while they load: wait for a steady "no".
+    fn game_closed(&mut self) {
+        if self.quiet.is_some() {
+            self.clear += 1;
+            if self.clear >= 2 {
+                log::write("the game is closed, listening again");
+                self.quiet = None;
+                keyboard::allow_injection(true);
+                self.refresh();
+            }
         }
     }
 
@@ -426,7 +467,8 @@ impl App {
     }
 
     fn toggle_launcher(&mut self) {
-        report(if self.launcher.open {
+        let in_front = apps::foreground() == self.launcher.hwnd;
+        report(if self.launcher.open && in_front {
             self.launcher.hide(&self.shared)
         } else {
             self.launcher.show(&self.shared)
@@ -554,8 +596,20 @@ impl App {
     fn control_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) {
         match msg {
             MSG_LAUNCHER => self.toggle_launcher(),
+            // Taking the focus from Start makes it close by itself.
+            MSG_START if self.quiet.is_some() && self.shared.config.launcher.win_key => {
+                // The key pressed again with the launcher open only closes it.
+                if self.launcher_left.elapsed().as_millis() > 400 {
+                    report(self.launcher.show(&self.shared));
+                    self.tries = 12;
+                    unsafe { SetTimer(Some(self.control), TIMER_FRONT, 40, None) };
+                }
+            }
             MSG_REPLY => self.replies(),
             MSG_DEACTIVATED if wp.0 as isize == self.launcher.hwnd.0 as isize => {
+                if self.launcher.open {
+                    self.launcher_left = std::time::Instant::now();
+                }
                 report(self.launcher.hide(&self.shared))
             }
             MSG_DEACTIVATED if wp.0 as isize == self.menu.main_window().0 as isize => {
@@ -590,10 +644,9 @@ impl App {
             WM_TIMER => {
                 if wp.0 == TIMER_GAMES {
                     // An anti-cheat may start before the game has a window.
-                    if self.shared.config.games.pause {
-                        if let Some(name) = games::running(&self.shared.config.games.list) {
-                            self.make_way(&name);
-                        }
+                    match games::running(&self.shared.config.games.list) {
+                        Some(name) => self.game_open(&name),
+                        None => self.game_closed(),
                     }
                     return;
                 }
@@ -605,6 +658,18 @@ impl App {
                         mouse::renew();
                         // In case the studio closed without saying so.
                         self.preview();
+                    }
+                    TIMER_FRONT if self.launcher.open => {
+                        if apps::foreground() == self.launcher.hwnd {
+                            self.tries = 0;
+                        } else if self.tries > 0 {
+                            self.tries -= 1;
+                            apps::activate(self.launcher.hwnd);
+                            unsafe { SetTimer(Some(self.control), TIMER_FRONT, 40, None) };
+                        } else {
+                            // Better closed than open and deaf to the keyboard.
+                            report(self.launcher.hide(&self.shared));
+                        }
                     }
                     TIMER_WINDOWS => self.refresh(),
                     TIMER_TRAY => {
@@ -1023,7 +1088,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         msg,
         WM_KEYDOWN | WM_CHAR | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CLOSE | WM_TIMER
             | WM_DISPLAYCHANGE | MSG_LAUNCHER | MSG_REPLY | MSG_APPBAR | MSG_DEACTIVATED | MSG_WINDOWS
-            | MSG_AUDIO | MSG_NETWORK | MSG_TRAY | MSG_RELOAD | MSG_MENU | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL
+            | MSG_AUDIO | MSG_NETWORK | MSG_TRAY | MSG_RELOAD | MSG_MENU | MSG_START | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL
     ) || (msg != 0 && msg == TASKBAR_CREATED.get());
     if ours {
         let busy = APP.with(|a| match a.try_borrow_mut() {

@@ -449,13 +449,22 @@ export component Studio inherits Window {
                 preview: false;
                 Card {
                     Row {
-                        title: Cfg.t("Apagarse mientras juego", "Turn off while playing");
-                        hint: Cfg.t("Con juegos que llevan antitrampas, Onyx se apaga entero y vuelve al cerrarlos, aunque salgas con Alt+Tab.", "With games that use an anti-cheat, Onyx turns off completely and comes back when they close, even if you Alt+Tab.");
-                        Toggle { on <=> Cfg.pause-in-games; toggled => { Cfg.edited(); } }
+                        title: Cfg.t("Mientras juego", "While playing");
+                        hint: Cfg.game-mode == 0
+                            ? Cfg.t("Con juegos que llevan antitrampas, Onyx sigue a la vista pero deja de escuchar el teclado y el ratón.", "With games that use an anti-cheat, Onyx stays on screen but stops listening to the keyboard and the mouse.")
+                            : Cfg.t("Con juegos que llevan antitrampas, Onyx se apaga entero y vuelve al cerrarlos. Es lo más seguro.", "With games that use an anti-cheat, Onyx turns off completely and comes back when they close. This is the safest.");
+                        Segmented {
+                            cell: 118px;
+                            options: [Cfg.t("Seguir puesto", "Stay on"), Cfg.t("Apagarse", "Turn off")];
+                            current: Cfg.game-mode;
+                            picked(i) => {
+                                Cfg.game-mode = i;
+                                Cfg.edited();
+                            }
+                        }
                     }
                 }
-                if Cfg.pause-in-games: Card {
-                    Row {
+                Card {                    Row {
                         title: Cfg.t("Añadir a mano (opcional)", "Add by hand (optional)");
                         hint: Cfg.t("Los juegos con antitrampas se detectan solos. Usa esto únicamente si alguno se escapa.", "Games with an anti-cheat are found automatically. Use this only if one is missed.");
                         Action { text: Cfg.t("Añadir un juego", "Add a game"); clicked => { Cfg.add-game(); } }

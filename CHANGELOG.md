@@ -2,6 +2,10 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.4.1
+
+- During games with an anti-cheat, Onyx now stays on screen and stops listening to the keyboard and the mouse. The Windows key still opens the launcher. Turning off completely is an option on the Games page.
+
 ## 0.4.0
 
 - Onyx turns itself off while a game with an anti-cheat is open, and comes back when it closes. Games are found automatically; the new Games page lets you add one by hand or switch this off.

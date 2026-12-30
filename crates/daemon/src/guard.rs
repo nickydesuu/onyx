@@ -1,7 +1,7 @@
 //! A second, tiny process that puts Windows back if the daemon dies or hangs.
 //! It also owns the panic hotkey, so the hotkey works when the daemon does not.
 
-use shell_core::journal::Journal;
+use shell_core::{config::GameMode, journal::Journal};
 use std::{os::windows::process::CommandExt, process::Command, thread::sleep, time::Duration};
 use win_hooks::{
     games,
@@ -98,7 +98,7 @@ pub fn wait_for_game() {
             return;
         }
         let list = crate::app::load_config().games;
-        clear = if list.pause && games::running(&list.list).is_some() { 0 } else { clear + 1 };
+        clear = if list.mode == GameMode::Off && games::running(&list.list).is_some() { 0 } else { clear + 1 };
     }
     crate::log::write("the game is closed, coming back");
     drop(presence);

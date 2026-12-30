@@ -40,7 +40,7 @@ fn run() {
         taskbar::restore();
     }
     let games = app::load_config().games;
-    if games.pause {
+    if games.mode == shell_core::config::GameMode::Off {
         if let Some(name) = win_hooks::games::running(&games.list) {
             log::write(&format!("{name} is open, waiting for it to close"));
             drop(_presence);

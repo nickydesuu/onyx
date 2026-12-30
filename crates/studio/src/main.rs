@@ -8,7 +8,7 @@ mod system;
 mod update;
 
 use shell_core::{
-    config::{BarRule, Config, Speed, Style, Theme},
+    config::{BarRule, Config, GameMode, Speed, Style, Theme},
     files,
     lang::{self, tr, Language},
 };
@@ -393,7 +393,7 @@ fn show(window: &Studio, s: &State) {
     cfg.set_speed(SPEEDS.iter().position(|v| *v == s.config.motion.speed).unwrap_or(1) as i32);
     cfg.set_win_key(s.config.launcher.win_key);
     cfg.set_menu(s.config.menu.enabled);
-    cfg.set_pause_in_games(s.config.games.pause);
+    cfg.set_game_mode((s.config.games.mode == GameMode::Off) as i32);
     let games: Vec<slint::SharedString> = s.config.games.list.iter().map(|g| g.as_str().into()).collect();
     cfg.set_games(ModelRc::new(VecModel::from(games)));
     cfg.set_language(LANGUAGES.iter().position(|l| *l == s.config.language).unwrap_or(0) as i32);
@@ -423,7 +423,7 @@ fn read(window: &Studio, s: &mut State) {
     s.config.motion.speed = SPEEDS[(cfg.get_speed().max(0) as usize).min(3)];
     s.config.launcher.win_key = cfg.get_win_key();
     s.config.menu.enabled = cfg.get_menu();
-    s.config.games.pause = cfg.get_pause_in_games();
+    s.config.games.mode = if cfg.get_game_mode() == 1 { GameMode::Off } else { GameMode::Quiet };
     s.config.language = LANGUAGES[(cfg.get_language().max(0) as usize).min(2)];
     let Some(d) = s.monitors.get(s.current) else { return };
     let rule = BarRule {

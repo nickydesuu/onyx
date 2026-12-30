@@ -131,19 +131,23 @@ impl Default for Launcher {
     }
 }
 
-/// Turning off by itself while a game with an anti-cheat is open.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Games {
-    pub pause: bool,
-    /// Programs to add to the ones Onyx already knows, by file name.
-    pub list: Vec<String>,
+/// What to do while a game with an anti-cheat is open.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GameMode {
+    /// Stay on screen without listening to the keyboard or the mouse.
+    #[default]
+    Quiet,
+    /// Turn off completely until the game closes.
+    Off,
 }
 
-impl Default for Games {
-    fn default() -> Self {
-        Self { pause: true, list: Vec::new() }
-    }
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Games {
+    pub mode: GameMode,
+    /// Programs to add to the ones Onyx already knows, by file name.
+    pub list: Vec<String>,
 }
 
 /// Icons of background programs, by file name. They win over the choice made
@@ -287,6 +291,10 @@ impl Config {
         // An empty `key = []` would clash with a `[[key]]` block added by hand.
         if self.monitor.is_empty() {
             doc.remove("monitor");
+        }
+        // Only version 0.4.0 wrote this one.
+        if let Some(games) = doc.get_mut("games").and_then(|g| g.as_table_like_mut()) {
+            games.remove("pause");
         }
         if self.tray.is_empty() {
             doc.remove("tray");
@@ -489,6 +497,14 @@ mod tests {
         assert_eq!(Config::parse(&text).unwrap().pin, [pin("b")]);
         c.pin.clear();
         assert_eq!(Config::parse(&c.write_into(&text).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn settings_of_version_0_4_0_are_read() {
+        let old = "[games]\npause = true\nlist = [\"a.exe\"]\n";
+        let c = Config::parse(old).unwrap();
+        assert_eq!((c.games.mode, c.games.list.len()), (GameMode::Quiet, 1));
+        assert!(!c.write_into(old).unwrap().contains("pause"));
     }
 
     #[test]

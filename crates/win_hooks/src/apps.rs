@@ -19,6 +19,7 @@ use windows::{
         },
         UI::{
             Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
+            Input::KeyboardAndMouse::{RegisterHotKey, UnregisterHotKey, MOD_NOREPEAT, MOD_WIN},
             Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
             WindowsAndMessaging::*,
         },
@@ -267,6 +268,59 @@ pub fn end_process(pid: u32) -> bool {
         })
     };
     ended.is_ok()
+}
+
+/// Closes Windows' own Start as soon as it opens and posts a message, so that
+/// the launcher takes its place. Used during games: no key is listened to, held
+/// back or simulated.
+///
+/// Windows only lets us come to the front if it has just handed us a key, so
+/// the Windows key is also registered as a hotkey. That arrives when the key
+/// goes down, before knowing whether it is part of Win+E, so it does nothing.
+pub struct StartWatch(HWINEVENTHOOK, HWND);
+
+const HOTKEYS: [(i32, u32); 2] = [(0x4F1, 0x5B), (0x4F2, 0x5C)];
+
+static START_TARGET: AtomicIsize = AtomicIsize::new(0);
+static START_MESSAGE: AtomicU32 = AtomicU32::new(0);
+
+impl StartWatch {
+    pub fn new(target: HWND, message: u32) -> Option<Self> {
+        START_TARGET.store(target.0 as isize, Relaxed);
+        START_MESSAGE.store(message, Relaxed);
+        let (from, to) = (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
+        let hook = unsafe { SetWinEventHook(from, to, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT) };
+        if hook.is_invalid() {
+            return None;
+        }
+        for (id, key) in HOTKEYS {
+            let _ = unsafe { RegisterHotKey(Some(target), id, MOD_WIN | MOD_NOREPEAT, key) };
+        }
+        Some(Self(hook, target))
+    }
+}
+
+impl Drop for StartWatch {
+    fn drop(&mut self) {
+        for (id, _) in HOTKEYS {
+            let _ = unsafe { UnregisterHotKey(Some(self.1), id) };
+        }
+        let _ = unsafe { UnhookWinEvent(self.0) };
+    }
+}
+
+unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
+    if crate::class_name(hwnd) != "Windows.UI.Core.CoreWindow" {
+        return;
+    }
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    let exe = exe_path(pid).unwrap_or_default().to_lowercase();
+    if exe.ends_with("\\startmenuexperiencehost.exe") || exe.ends_with("\\searchhost.exe") {
+        let target = HWND(START_TARGET.load(Relaxed) as *mut _);
+        let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+        let _ = unsafe { PostMessageW(Some(target), START_MESSAGE.load(Relaxed), WPARAM(0), LPARAM(0)) };
+    }
 }
 
 static WATCHED: AtomicIsize = AtomicIsize::new(0);

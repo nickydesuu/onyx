@@ -212,6 +212,8 @@ Esto confía en la cuenta de GitHub que publica: quien la controle puede publica
 
 ## 10. Juegos con antitrampas
 
-Onyx se apaga entero mientras hay uno abierto. Lo reconoce por tres vías: procesos de antitrampas que solo existen durante el juego, una lista de juegos conocidos con su ventana abierta, y archivos de antitrampas en la carpeta del programa o en las superiores. No cuentan los antitrampas que arrancan con Windows, como Vanguard, porque lo dejarían apagado siempre.
+Por defecto Onyx sigue puesto sin ganchos de teclado ni ratón y sin inyectar teclas; opcionalmente se apaga entero. Los reconoce por tres vías: procesos de antitrampas que solo existen durante el juego, una lista de juegos conocidos con su ventana abierta, y archivos de antitrampas en la carpeta del programa o en las superiores. No cuentan los antitrampas que arrancan con Windows, como Vanguard, porque lo dejarían apagado siempre.
 
 Queda `onyx.exe --after-game`: sin ganchos, ventanas ni atajos, mira cada 2 s si el juego sigue abierto y vuelve tras tres respuestas negativas seguidas. Probado el 2026-12-30 con un programa simulado, no con un antitrampas real.
+
+**Tecla Windows sin gancho:** `RegisterHotKey(MOD_WIN, VK_LWIN)` funciona y da a Onyx permiso para ponerse delante, pero llega al pulsar, antes de saber si es Win+E, y no evita que se abra Inicio. Por eso solo sirve de permiso: cuando `EVENT_SYSTEM_FOREGROUND` anuncia el Inicio, se le envía `WM_CLOSE` y se muestra el lanzador. Quitarle el foco directamente falla siempre. Probado 10 de 10, unos 60 ms, con un juego simulado en ventana.
