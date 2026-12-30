@@ -22,6 +22,7 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--guard", pid] => guard::run(pid.parse().unwrap_or(0)),
+        ["--after-game"] => guard::wait_for_game(),
         // Works with or without a running daemon, even a frozen one.
         ["--restore"] | ["--quit"] => guard::stop_everything(),
         [] => run(),
@@ -37,6 +38,14 @@ fn run() {
     if shell_core::journal::Journal::read().is_some() {
         log::write("previous run did not finish cleanly, restoring first");
         taskbar::restore();
+    }
+    let games = app::load_config().games;
+    if games.pause {
+        if let Some(name) = win_hooks::games::running(&games.list) {
+            log::write(&format!("{name} is open, waiting for it to close"));
+            drop(_presence);
+            return guard::wait_for_game();
+        }
     }
     if let Err(e) = app::run() {
         log::write(&format!("fatal: {e}"));

@@ -5,6 +5,7 @@ pub mod appbar;
 pub mod apps;
 pub mod audio;
 pub mod desktop;
+pub mod games;
 pub mod keyboard;
 pub mod monitors;
 pub mod mouse;

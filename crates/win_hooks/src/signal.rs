@@ -13,6 +13,8 @@ use windows::{
 };
 
 const DAEMON: PCWSTR = w!("Local\\appcustom.daemon");
+/// The process that waits for a game to close.
+const PAUSED: PCWSTR = w!("Local\\onyx.paused");
 const STUDIO: PCWSTR = w!("Local\\appcustom.studio");
 
 /// Asks the daemon to restore Windows and exit. Stays set until reset.
@@ -42,6 +44,10 @@ impl Presence {
         Self::claim(DAEMON)
     }
 
+    pub fn paused() -> Option<Self> {
+        Self::claim(PAUSED)
+    }
+
     pub fn studio() -> Option<Self> {
         Self::claim(STUDIO)
     }
@@ -62,6 +68,11 @@ impl Drop for Presence {
 
 pub fn daemon_running() -> bool {
     exists(DAEMON)
+}
+
+/// Off for now, and back when the game closes.
+pub fn paused() -> bool {
+    exists(PAUSED)
 }
 
 pub fn studio_running() -> bool {

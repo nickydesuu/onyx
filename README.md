@@ -28,7 +28,7 @@ Download `onyx.exe` and `onyx-studio.exe` from [Releases](https://github.com/nic
 
 To customize it, press the Windows key and type "onyx". To update, open **Updates** in Onyx Studio.
 
-**Games with anti-cheat:** close Onyx before playing. In full screen it stops listening to the keyboard and the mouse, except over known browsers and video players, but it has not been tested with those games.
+**Games with anti-cheat:** Onyx finds them by itself, turns off completely while they are open and comes back when they close. Meanwhile only a tiny process stays, which listens to nothing. No detection is perfect: if a game is missed, add it on the Games page of Onyx Studio. With any other full-screen program that is not a known browser or video player, it stops listening to the keyboard and the mouse.
 
 ## Back to Windows
 

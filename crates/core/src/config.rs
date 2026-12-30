@@ -15,6 +15,7 @@ pub struct Config {
     pub launcher: Launcher,
     pub motion: Motion,
     pub menu: Menu,
+    pub games: Games,
     #[serde(skip_serializing_if = "Tray::is_empty")]
     pub tray: Tray,
     /// Apps that stay on the bar when they are closed.
@@ -130,6 +131,21 @@ impl Default for Launcher {
     }
 }
 
+/// Turning off by itself while a game with an anti-cheat is open.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Games {
+    pub pause: bool,
+    /// Programs to add to the ones Onyx already knows, by file name.
+    pub list: Vec<String>,
+}
+
+impl Default for Games {
+    fn default() -> Self {
+        Self { pause: true, list: Vec::new() }
+    }
+}
+
 /// Icons of background programs, by file name. They win over the choice made
 /// in Windows settings.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -229,6 +245,7 @@ impl Default for Config {
             launcher: Launcher::default(),
             motion: Motion::default(),
             menu: Menu::default(),
+            games: Games::default(),
             tray: Tray::default(),
             monitor: Vec::new(),
         }

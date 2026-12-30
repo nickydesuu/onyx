@@ -7,13 +7,17 @@ use windows::{
         Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
         Globalization::GetUserDefaultUILanguage,
         System::{
-            Com::{CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED},
+            Com::{
+                CoCreateInstance, CoInitializeEx, CoTaskMemFree, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+            },
             Diagnostics::ToolHelp::*,
             ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2},
             Registry::*,
             Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
         },
-        UI::Shell::{IShellLinkW, ShellLink},
+        UI::Shell::{
+            Common::COMDLG_FILTERSPEC, FileOpenDialog, IFileOpenDialog, IShellLinkW, ShellLink, SIGDN_FILESYSPATH,
+        },
     },
 };
 
@@ -120,6 +124,22 @@ fn write_shortcut(target: &std::path::Path, at: &std::path::Path) -> windows::co
             link.SetWorkingDirectory(&HSTRING::from(dir))?;
         }
         link.cast::<IPersistFile>()?.Save(&HSTRING::from(at), true)
+    }
+}
+
+/// Asks for an .exe with the usual Windows dialog.
+pub fn choose_program(title: &str) -> Option<String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
+        dialog.SetTitle(&HSTRING::from(title)).ok()?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Programs"), pszSpec: w!("*.exe") }]).ok()?;
+        // Fails if the dialog is cancelled.
+        dialog.Show(None).ok()?;
+        let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
+        let text = path.to_string().ok();
+        CoTaskMemFree(Some(path.0 as *const _));
+        text
     }
 }
 

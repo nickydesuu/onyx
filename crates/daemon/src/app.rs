@@ -22,7 +22,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
 };
-use win_hooks::{apps, desktop, keyboard, monitors, mouse, network, taskbar, tray};
+use win_hooks::{apps, desktop, games, keyboard, monitors, mouse, network, taskbar, tray};
 use windows::{
     core::{w, Result},
     Win32::{
@@ -56,6 +56,7 @@ const TIMER_CLOCK: usize = 1;
 const TIMER_WINDOWS: usize = 2;
 const TIMER_REBUILD: usize = 3;
 const TIMER_TRAY: usize = 4;
+const TIMER_GAMES: usize = 5;
 
 const ICON_PX: u32 = 64;
 
@@ -103,6 +104,8 @@ struct App {
     zoom: Option<apps::ZoomWatch>,
     /// Bar that the open card or menu belongs to.
     holder: HWND,
+    /// A game with an anti-cheat is open and we are on our way out.
+    leaving: bool,
     /// Full-screen game or video on top.
     covered: Option<apps::Fullscreen>,
 }
@@ -118,7 +121,7 @@ fn config_path() -> std::path::PathBuf {
     files::home().join("config.toml")
 }
 
-fn load_config() -> Config {
+pub fn load_config() -> Config {
     let (config, problem) = Config::load(&config_path());
     if let Some(p) = problem {
         log::write(&format!("config.toml: {p}"));
@@ -166,6 +169,7 @@ pub fn run() -> Result<()> {
             windows: Vec::new(),
             zoom: None,
             holder: HWND::default(),
+            leaving: false,
             covered: None,
         };
 
@@ -191,6 +195,7 @@ pub fn run() -> Result<()> {
         );
         keyboard::start(control, MSG_LAUNCHER);
         mouse::start(control, MSG_MENU);
+        SetTimer(Some(control), TIMER_GAMES, 4000, None);
         log::write("ready");
 
         let mut msg = MSG::default();
@@ -276,6 +281,25 @@ impl App {
             report(b.update(&self.shared, &list, self.active));
         }
         self.windows = list;
+        if let Some(name) = games::among(&self.windows, &self.shared.config.games.list) {
+            self.make_way(&name);
+        }
+    }
+
+    /// Turns everything off until the game closes.
+    fn make_way(&mut self, game: &str) {
+        if self.leaving || !self.shared.config.games.pause {
+            return;
+        }
+        if guard::pause() {
+            self.leaving = true;
+            log::write(&format!("{game} is open, turning off until it closes"));
+            keyboard::set_enabled(false);
+            mouse::set_enabled(false);
+            self.command(Command::Restore);
+        } else {
+            log::write("could not start the process that waits for games");
+        }
     }
 
     fn is_ours(&self, h: HWND) -> bool {
@@ -564,6 +588,15 @@ impl App {
                 SetTimer(Some(self.control), TIMER_REBUILD, 700, None);
             },
             WM_TIMER => {
+                if wp.0 == TIMER_GAMES {
+                    // An anti-cheat may start before the game has a window.
+                    if self.shared.config.games.pause {
+                        if let Some(name) = games::running(&self.shared.config.games.list) {
+                            self.make_way(&name);
+                        }
+                    }
+                    return;
+                }
                 let _ = unsafe { KillTimer(Some(self.control), wp.0) };
                 match wp.0 {
                     TIMER_CLOCK => {

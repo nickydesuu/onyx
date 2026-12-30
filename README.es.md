@@ -37,7 +37,7 @@ Descarga `onyx.exe` y `onyx-studio.exe` de [Releases](https://github.com/nickyde
 
 Para actualizar, abre el configurador y ve a **Actualizaciones**.
 
-**Juegos con antitrampas:** ciérralo antes de jugar. Se aparta a pantalla completa, pero no está probado con ellos.
+**Juegos con antitrampas:** Onyx los detecta solo, se apaga entero mientras están abiertos y vuelve al cerrarlos. Entretanto queda un proceso mínimo que no escucha nada. Ninguna detección es perfecta: si alguno se escapa, añádelo en la página Juegos del configurador.
 
 ## Compilar
 

@@ -42,6 +42,13 @@ export global Cfg {
     in-out property <int> speed: 1;
     in-out property <bool> win-key: true;
     in-out property <bool> menu: true;
+    in-out property <bool> pause-in-games: true;
+    // Programs the user added
+    in property <[string]> games;
+    callback add-game();
+    callback remove-game(int);
+    // Off for now because of a game
+    in property <bool> paused: false;
     in-out property <bool> autostart: false;
 
     in-out property <bool> running: false;

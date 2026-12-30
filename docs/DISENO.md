@@ -209,3 +209,9 @@ El configurador consulta la última *release* de GitHub **solo cuando se pulsa e
 Esto confía en la cuenta de GitHub que publica: quien la controle puede publicar una actualización. Por eso esa cuenta debe tener verificación en dos pasos. Una firma con clave aparte lo reforzaría y queda pendiente.
 
 **Cambio de nombre:** la 0.1.0 busca `appcustom-daemon.exe` y `appcustom-studio.exe`. Cada versión los publica también con esos nombres; al abrirse así, el configurador crea `onyx.exe` y `onyx-studio.exe`, pasa a usarlos y borra los antiguos. Los eventos internos conservan el nombre viejo por el mismo motivo. No hay que crear otro repositorio llamado `appcustom`, porque rompería la redirección de GitHub.
+
+## 10. Juegos con antitrampas
+
+Onyx se apaga entero mientras hay uno abierto. Lo reconoce por tres vías: procesos de antitrampas que solo existen durante el juego, una lista de juegos conocidos con su ventana abierta, y archivos de antitrampas en la carpeta del programa o en las superiores. No cuentan los antitrampas que arrancan con Windows, como Vanguard, porque lo dejarían apagado siempre.
+
+Queda `onyx.exe --after-game`: sin ganchos, ventanas ni atajos, mira cada 2 s si el juego sigue abierto y vuelve tras tres respuestas negativas seguidas. Probado el 2026-12-30 con un programa simulado, no con un antitrampas real.

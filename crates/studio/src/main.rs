@@ -25,7 +25,7 @@ use std::{
 };
 use win_hooks::{
     monitors,
-    signal::{daemon_running, request_reload, Presence},
+    signal::{daemon_running, paused, request_reload, Presence},
 };
 
 slint::include_modules!();
@@ -190,6 +190,39 @@ fn main() -> Result<(), slint::PlatformError> {
             save_soon();
         }
     });
+    // Adds or removes a game, given what to do with the list.
+    let change_games = {
+        let (window, state, save_soon) = (window.as_weak(), state.clone(), save_soon.clone());
+        Rc::new(move |change: &dyn Fn(&mut Vec<String>)| {
+            let Some(window) = window.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            change(&mut state.config.games.list);
+            show(&window, &state);
+            window.global::<Cfg>().set_dirty(state.config != state.original);
+            save_soon();
+        })
+    };
+    cfg.on_remove_game({
+        let change_games = change_games.clone();
+        move |i| {
+            change_games(&|list| {
+                if (i as usize) < list.len() {
+                    list.remove(i as usize);
+                }
+            })
+        }
+    });
+    cfg.on_add_game(move || {
+        let Some(program) = system::choose_program(tr("Elige el programa del juego", "Choose the program of the game")) else {
+            return;
+        };
+        let name = win_hooks::games::file_name(&program);
+        change_games(&|list| {
+            if !list.iter().any(|g| win_hooks::games::file_name(g) == name) {
+                list.push(name.clone());
+            }
+        });
+    });
     cfg.on_autostart_changed({
         let window = window.as_weak();
         move |on| {
@@ -215,7 +248,7 @@ fn main() -> Result<(), slint::PlatformError> {
                     system::run_daemon(&[]);
                     for _ in 0..30 {
                         std::thread::sleep(Duration::from_millis(100));
-                        if daemon_running() {
+                        if daemon_running() || paused() {
                             break;
                         }
                     }
@@ -223,7 +256,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     system::run_daemon_and_wait(&["--quit"]);
                 }
                 switching.store(false, Relaxed);
-                let _ = window.upgrade_in_event_loop(|w| w.global::<Cfg>().set_running(daemon_running()));
+                let _ = window.upgrade_in_event_loop(|w| {
+                    w.global::<Cfg>().set_paused(paused());
+                    w.global::<Cfg>().set_running(daemon_running() || paused());
+                });
             });
         }
     });
@@ -299,7 +335,8 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(window) = window.upgrade() else { return };
             let cfg = window.global::<Cfg>();
             if !switching.load(Relaxed) {
-                cfg.set_running(daemon_running());
+                cfg.set_paused(paused());
+                cfg.set_running(daemon_running() || paused());
             }
             if let Some(mb) = system::daemon_memory() {
                 let word = tr("de memoria", "of memory");
@@ -356,6 +393,9 @@ fn show(window: &Studio, s: &State) {
     cfg.set_speed(SPEEDS.iter().position(|v| *v == s.config.motion.speed).unwrap_or(1) as i32);
     cfg.set_win_key(s.config.launcher.win_key);
     cfg.set_menu(s.config.menu.enabled);
+    cfg.set_pause_in_games(s.config.games.pause);
+    let games: Vec<slint::SharedString> = s.config.games.list.iter().map(|g| g.as_str().into()).collect();
+    cfg.set_games(ModelRc::new(VecModel::from(games)));
     cfg.set_language(LANGUAGES.iter().position(|l| *l == s.config.language).unwrap_or(0) as i32);
     cfg.set_monitor(s.current as i32);
     if let Some(d) = s.monitors.get(s.current) {
@@ -383,6 +423,7 @@ fn read(window: &Studio, s: &mut State) {
     s.config.motion.speed = SPEEDS[(cfg.get_speed().max(0) as usize).min(3)];
     s.config.launcher.win_key = cfg.get_win_key();
     s.config.menu.enabled = cfg.get_menu();
+    s.config.games.pause = cfg.get_pause_in_games();
     s.config.language = LANGUAGES[(cfg.get_language().max(0) as usize).min(2)];
     let Some(d) = s.monitors.get(s.current) else { return };
     let rule = BarRule {

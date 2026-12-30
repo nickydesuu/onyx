@@ -4,7 +4,8 @@
 use shell_core::journal::Journal;
 use std::{os::windows::process::CommandExt, process::Command, thread::sleep, time::Duration};
 use win_hooks::{
-    signal::{daemon_running, quit_event, reload_event},
+    games,
+    signal::{daemon_running, paused, quit_event, reload_event, Presence},
     taskbar,
 };
 use windows::{
@@ -71,6 +72,41 @@ pub fn supervise(ask: impl Fn(Request) + Send + 'static) -> bool {
     true
 }
 
+/// Starts the process that brings Onyx back after a game.
+pub fn pause() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    Command::new(exe).arg("--after-game").creation_flags(CREATE_NO_WINDOW).spawn().is_ok()
+}
+
+/// No hooks, windows or hotkeys here: it only looks, now and then, whether the
+/// game is still open. Asking Onyx to quit ends the wait.
+pub fn wait_for_game() {
+    let Some(presence) = Presence::paused() else { return };
+    // The bar leaves first.
+    for _ in 0..50 {
+        if !daemon_running() {
+            break;
+        }
+        sleep(Duration::from_millis(100));
+    }
+    let quit = quit_event();
+    let _ = unsafe { ResetEvent(quit) };
+    let mut clear = 0;
+    // Games close and open windows while they load: wait for a steady "no".
+    while clear < 3 {
+        if unsafe { WaitForSingleObject(quit, 2000) } == WAIT_OBJECT_0 || daemon_running() {
+            return;
+        }
+        let list = crate::app::load_config().games;
+        clear = if list.pause && games::running(&list.list).is_some() { 0 } else { clear + 1 };
+    }
+    crate::log::write("the game is closed, coming back");
+    drop(presence);
+    if let Ok(exe) = std::env::current_exe() {
+        let _ = Command::new(exe).spawn();
+    }
+}
+
 pub fn run(daemon: u32) {
     const ACCESS: PROCESS_ACCESS_RIGHTS = PROCESS_ACCESS_RIGHTS(PROCESS_SYNCHRONIZE.0 | PROCESS_TERMINATE.0);
     unsafe {
@@ -133,7 +169,7 @@ pub fn stop_everything() {
     unsafe {
         let _ = SetEvent(quit_event());
         for _ in 0..30 {
-            if !daemon_running() {
+            if !daemon_running() && !paused() {
                 break;
             }
             sleep(Duration::from_millis(100));
