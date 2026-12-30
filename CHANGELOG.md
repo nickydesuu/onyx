@@ -2,6 +2,10 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.3.1
+
+- Typing "onyx" in the launcher opens Onyx Studio.
+
 ## 0.3.0
 
 - Mixer: change the volume of each app from the speaker card. Scroll down to open it.

@@ -27,6 +27,9 @@ pub const TIMER_CLOSED: usize = 1;
 
 const W: f32 = 640.0;
 const H: f32 = 470.0;
+/// Key of the program's own icon.
+const OWN_ICON: &str = "onyx";
+const STUDIO: &str = "onyx-studio.exe";
 const HEAD: f32 = 68.0;
 const FOOT: f32 = 40.0;
 const COLS: usize = 6;
@@ -60,7 +63,7 @@ impl Command {
         match self {
             Self::Restore => tr("Desactivar Onyx (restaurar Windows)", "Turn off Onyx (restore Windows)"),
             Self::Reload => tr("Recargar ajustes de la barra", "Reload bar settings"),
-            Self::Config => tr("Configurar la barra", "Customize the bar"),
+            Self::Config => "Onyx",
             Self::Lock => tr("Bloquear el equipo", "Lock this PC"),
             Self::Speed(Speed::Slow) => tr("Animaciones: lentas", "Animations: slow"),
             Self::Speed(Speed::Normal) => tr("Animaciones: normales", "Animations: normal"),
@@ -68,6 +71,27 @@ impl Command {
             Self::Speed(Speed::Off) => tr("Animaciones: ninguna", "Animations: off"),
         }
     }
+}
+
+impl Command {
+    /// Other words that find it.
+    fn also(self) -> &'static [&'static str] {
+        match self {
+            Self::Config => &["Configurar la barra", "Ajustes de Onyx", "Customize the bar", "Onyx settings"],
+            _ => &[],
+        }
+    }
+
+    /// How well it fits what was typed. Commands need a clear match.
+    fn score(self, query: &str) -> Option<u32> {
+        let names = std::iter::once(self.label()).chain(self.also().iter().copied());
+        names.filter_map(|n| search::score(query, &search::fold(n))).max().filter(|s| *s >= 2000)
+    }
+}
+
+/// The studio, next to this program.
+pub fn studio() -> Option<std::path::PathBuf> {
+    std::env::current_exe().ok().map(|p| p.with_file_name(STUDIO)).filter(|p| p.exists())
 }
 
 #[derive(Clone)]
@@ -242,22 +266,26 @@ impl Launcher {
             let mut hits: Vec<(u32, Entry)> = self
                 .apps
                 .iter()
+                // Its Start menu entry would repeat our own result.
+                .filter(|a| !a.id.to_lowercase().ends_with(STUDIO))
                 .filter_map(|a| {
                     let score = search::score(&query, &search::fold(&a.name))?;
                     Some((score + uses(a).min(50) * 4, Entry::App(a.clone())))
                 })
                 .collect();
-            hits.extend(COMMANDS.iter().filter_map(|c| {
-                let score = search::score(&query, &search::fold(c.label()))?;
-                (score >= 2000).then_some((score, Entry::Command(*c)))
-            }));
+            hits.extend(COMMANDS.iter().filter_map(|c| Some((c.score(&query)?, Entry::Command(*c)))));
             hits.sort_by_key(|h| std::cmp::Reverse(h.0));
             hits.into_iter().take(LINES).map(|h| h.1).collect()
         };
         self.selected = 0;
         for e in &self.results {
-            if let Entry::App(a) = e {
-                s.want_icon(&a.id, vec![format!("{APPS_FOLDER}{}", a.id)]);
+            match e {
+                Entry::App(a) => s.want_icon(&a.id, vec![format!("{APPS_FOLDER}{}", a.id)]),
+                Entry::Command(Command::Config) => {
+                    let path = studio().map(|p| p.to_string_lossy().into_owned());
+                    s.want_icon(OWN_ICON, path.into_iter().collect());
+                }
+                Entry::Command(_) => {}
             }
         }
         self.paint(s)
@@ -294,6 +322,9 @@ impl Launcher {
                 let r = self.slot(i);
                 let (name, icon) = match e {
                     Entry::App(a) => (a.name.as_str(), s.icons.get(&a.id).and_then(|i| i.as_ref())),
+                    Entry::Command(Command::Config) => {
+                        (Command::Config.label(), s.icons.get(OWN_ICON).and_then(|i| i.as_ref()))
+                    }
                     Entry::Command(k) => (k.label(), None),
                 };
                 let (at, label, font) = if self.grid() {
@@ -454,4 +485,22 @@ pub fn open_with(target: String, args: String, folder: Option<std::path::PathBuf
             crate::log::write(&format!("could not open {target}: {}", r.0 as isize));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_onyx_opens_it_instead_of_turning_it_off() {
+        let best = |q: &str| {
+            let hits = COMMANDS.iter().filter_map(|c| Some((c.score(q)?, *c)));
+            hits.max_by_key(|h| h.0).map(|h| h.1)
+        };
+        for q in ["o", "ony", "onyx", "configurar", "ajustes de onyx", "customize"] {
+            assert_eq!(best(q), Some(Command::Config), "{q}");
+        }
+        assert_eq!(best("desactivar"), best("restaurar"));
+        assert_eq!(best("zzz"), None);
+    }
 }

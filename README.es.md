@@ -51,7 +51,7 @@ cargo build --release
 
 ## Ajustes
 
-Abre `onyx-studio.exe`, o escribe "Configurar la barra" en el lanzador. Los cambios se guardan y se ven al momento en la barra real. Ahí también está la opción de abrir la barra al iniciar Windows, apagada de fábrica. Al cerrarlo no queda nada en marcha.
+Abre `onyx-studio.exe`, o escribe "onyx" en el lanzador. Los cambios se guardan y se ven al momento en la barra real. Ahí también está la opción de abrir la barra al iniciar Windows, apagada de fábrica. Al cerrarlo no queda nada en marcha.
 
 También se puede editar a mano `%USERPROFILE%\.onyx\config.toml`. Después, escribe "Recargar ajustes de la barra" en el lanzador. El configurador respeta tus comentarios en ese archivo. Para dar a un monitor su propia regla:
 

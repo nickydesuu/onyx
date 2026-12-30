@@ -26,7 +26,7 @@ A minimalist taskbar, launcher and desktop menu for Windows 11, written in Rust.
 
 Download `onyx.exe` and `onyx-studio.exe` from [Releases](https://github.com/nickydesuu/onyx/releases/latest), keep them together in a folder of yours and open `onyx.exe`. The programs are not signed, so Windows may show a warning the first time.
 
-To customize it, press the Windows key and type "customize". To update, open **Updates** in Onyx Studio.
+To customize it, press the Windows key and type "onyx". To update, open **Updates** in Onyx Studio.
 
 **Games with anti-cheat:** close Onyx before playing. It steps aside in full screen, but it has not been tested with them.
 

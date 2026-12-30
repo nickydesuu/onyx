@@ -505,8 +505,7 @@ impl App {
                 self.change_config(|c| c.motion.speed = speed);
             }
             Command::Config => {
-                let studio = std::env::current_exe().map(|p| p.with_file_name("onyx-studio.exe"));
-                let target = studio.ok().filter(|p| p.exists()).unwrap_or_else(config_path);
+                let target = launcher::studio().unwrap_or_else(config_path);
                 launcher::open(target.to_string_lossy().into_owned());
             }
             Command::Lock => {
