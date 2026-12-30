@@ -221,3 +221,5 @@ Queda `onyx.exe --after-game`: sin ganchos, ventanas ni atajos, mira cada 2 s si
 Al cerrarlo hay que **devolver el foco al juego a propósito**. Si no, puede quedar sin foco ninguna ventana, y el juego se calla e ignora los clics; pasó con Fortnite en la 0.4.1. No se usa `AttachThreadInput` con juegos: ata su entrada a la nuestra.
 
 Probado el 2026-12-30 con un juego simulado a pantalla completa sin bordes: 10 de 10 al abrir y al volver, y sin quedarse colgado pulsando la tecla hasta 13 veces seguidas.
+
+**Que no se vea el Inicio:** cerrarlo al aparecer deja escapar algún fotograma al machacar la tecla. Se hace transparente de antemano con `WS_EX_LAYERED` y alfa 0, igual que la barra nativa; `DWMWA_CLOAK` da acceso denegado y una región vacía no tiene efecto. El vigilante lo deshace si Onyx falla. Medido: 0 de 2.059 fotogramas.

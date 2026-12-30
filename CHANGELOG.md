@@ -6,6 +6,7 @@ Each section becomes the notes of its release, shown in Onyx Studio before updat
 
 - Closing the launcher with the Windows key gives the focus back to the game, so its sound and clicks keep working.
 - The launcher can no longer stay on screen without the focus.
+- The Start menu and the taskbar of Windows no longer flash behind Onyx.
 
 ## 0.4.1
 

@@ -110,8 +110,10 @@ struct App {
     holder: HWND,
     /// A game with an anti-cheat is open and we are on our way out.
     leaving: bool,
-    /// Present while a game is open and we stay without listening.
-    quiet: Option<apps::StartWatch>,
+    /// A game is open and we stay without listening.
+    quiet: bool,
+    /// Puts the launcher in the place of Start meanwhile.
+    start_watch: Option<apps::StartWatch>,
     /// Checks in a row without any game.
     clear: u8,
     /// Attempts left to bring the launcher in front of Start.
@@ -184,7 +186,8 @@ pub fn run() -> Result<()> {
             zoom: None,
             holder: HWND::default(),
             leaving: false,
-            quiet: None,
+            quiet: false,
+            start_watch: None,
             clear: 0,
             tries: 0,
             returns: 0,
@@ -295,7 +298,7 @@ impl App {
                 });
             }
         }
-        let free = self.quiet.is_none() && self.covered.is_none_or(|f| f.video);
+        let free = !self.quiet && self.covered.is_none_or(|f| f.video);
         keyboard::set_enabled(free && self.shared.config.launcher.win_key);
         mouse::set_enabled(free && self.shared.config.menu.enabled);
         let covered = self.covered.map(|f| f.monitor);
@@ -318,14 +321,21 @@ impl App {
         keyboard::set_enabled(false);
         mouse::set_enabled(false);
         if self.shared.config.games.mode == GameMode::Quiet {
-            if self.quiet.is_none() {
+            if !self.quiet {
                 log::write(&format!("{game} is open, staying without listening"));
                 keyboard::allow_injection(false);
-                self.quiet = apps::StartWatch::new(self.control, MSG_START);
+                self.quiet = true;
+            }
+            // The setting can change while playing.
+            if !self.shared.config.launcher.win_key {
+                self.start_watch = None;
+            } else if self.start_watch.is_none() {
+                self.start_watch = apps::StartWatch::new(self.control, MSG_START);
             }
             return;
         }
-        self.quiet = None;
+        self.quiet = false;
+        self.start_watch = None;
         if guard::pause() {
             self.leaving = true;
             log::write(&format!("{game} is open, turning off until it closes"));
@@ -337,11 +347,12 @@ impl App {
 
     /// Games close and open windows while they load: wait for a steady "no".
     fn game_closed(&mut self) {
-        if self.quiet.is_some() {
+        if self.quiet {
             self.clear += 1;
             if self.clear >= 2 {
                 log::write("the game is closed, listening again");
-                self.quiet = None;
+                self.quiet = false;
+                self.start_watch = None;
                 keyboard::allow_injection(true);
                 self.refresh();
             }
@@ -474,7 +485,7 @@ impl App {
     /// Without this, closing the launcher over a full-screen game can leave no
     /// window with the focus: the game goes silent and ignores clicks.
     fn back_to_game(&mut self) {
-        if self.quiet.is_some() && !self.launcher.chose {
+        if self.quiet && !self.launcher.chose {
             self.returns = 25;
             if !apps::give_back_focus() {
                 unsafe { SetTimer(Some(self.control), TIMER_BACK, 40, None) };
@@ -612,13 +623,15 @@ impl App {
     fn control_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) {
         match msg {
             MSG_LAUNCHER => self.toggle_launcher(),
-            WM_HOTKEY if self.quiet.is_some() => {
+            WM_HOTKEY if self.start_watch.is_some() => {
                 apps::unlock_front();
+                // Windows may have made new windows for it since the last time.
+                apps::hide_start(true);
                 // Long enough to open the launcher, or to give the focus back.
                 unsafe { SetTimer(Some(self.control), TIMER_LOCK, 1200, None) };
             }
             // Start is closing: the launcher takes its place.
-            MSG_START if self.quiet.is_some() && self.shared.config.launcher.win_key => {
+            MSG_START if self.start_watch.is_some() => {
                 // The key pressed again with the launcher open only closes it.
                 if self.launcher.open || self.launcher_left.elapsed().as_millis() < 400 {
                     report(self.launcher.hide(&self.shared));
@@ -1089,6 +1102,7 @@ fn shut_down() {
     if let Some(mut app) = app {
         tray::stop();
         app.watcher = None;
+        app.start_watch = None;
         app.bars.clear();
         let restored = taskbar::restore();
         log::write(&format!("quit, restored: {restored}"));

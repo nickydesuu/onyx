@@ -296,6 +296,7 @@ impl StartWatch {
         START_TARGET.store(target.0 as isize, Relaxed);
         START_MESSAGE.store(message, Relaxed);
         note_app(unsafe { GetForegroundWindow() });
+        hide_start(true);
         let (from, to) = (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
         let hook = unsafe { SetWinEventHook(from, to, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT) };
         if hook.is_invalid() {
@@ -314,7 +315,20 @@ impl Drop for StartWatch {
             let _ = unsafe { UnregisterHotKey(Some(self.1), id) };
         }
         lock_front();
+        hide_start(false);
         let _ = unsafe { UnhookWinEvent(self.0) };
+    }
+}
+
+/// Hides Start and Search from view, or shows them normally again. They still
+/// open, which is how we learn that the Windows key was pressed alone.
+pub fn hide_start(on: bool) {
+    let mut prev = None;
+    while let Ok(h) = unsafe { FindWindowExW(None, prev, w!("Windows.UI.Core.CoreWindow"), None) } {
+        if is_start(h) {
+            crate::set_see_through(h, on);
+        }
+        prev = Some(h);
     }
 }
 

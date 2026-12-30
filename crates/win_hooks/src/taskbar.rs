@@ -84,6 +84,8 @@ pub fn hide() -> Result<(), String> {
         set_state(ABS_AUTOHIDE);
     }
     for h in windows() {
+        // Explorer shows it again by itself now and then, for one frame.
+        crate::set_see_through(h, true);
         set_visible(h, false);
     }
     Ok(())
@@ -97,6 +99,7 @@ pub fn restore() -> bool {
         return false;
     }
     for h in windows() {
+        crate::set_see_through(h, false);
         set_visible(h, true);
     }
     if let Some(j) = journal {
@@ -135,6 +138,7 @@ unsafe extern "system" fn on_show(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: 
     if object == OBJID_WINDOW.0 && !hwnd.is_invalid() {
         let class = crate::class_name(hwnd);
         if class == "Shell_TrayWnd" || class == "Shell_SecondaryTrayWnd" {
+            crate::set_see_through(hwnd, true);
             set_visible(hwnd, false);
         }
     }

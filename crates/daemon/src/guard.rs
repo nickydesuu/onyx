@@ -4,7 +4,7 @@
 use shell_core::{config::GameMode, journal::Journal};
 use std::{os::windows::process::CommandExt, process::Command, thread::sleep, time::Duration};
 use win_hooks::{
-    games,
+    apps, games,
     signal::{daemon_running, paused, quit_event, reload_event, Presence},
     taskbar,
 };
@@ -148,6 +148,7 @@ fn stop(process: HANDLE) {
 
 /// The daemon removes the journal when it exits cleanly.
 fn finish() {
+    apps::hide_start(false);
     if Journal::read().is_none() {
         return;
     }
@@ -175,5 +176,6 @@ pub fn stop_everything() {
             sleep(Duration::from_millis(100));
         }
     }
+    apps::hide_start(false);
     restore_patiently();
 }
