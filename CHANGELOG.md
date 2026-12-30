@@ -2,6 +2,11 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.4.2
+
+- Closing the launcher with the Windows key gives the focus back to the game, so its sound and clicks keep working.
+- The launcher can no longer stay on screen without the focus.
+
 ## 0.4.1
 
 - During games with an anti-cheat, Onyx now stays on screen and stops listening to the keyboard and the mouse. The Windows key still opens the launcher. Turning off completely is an option on the Games page.

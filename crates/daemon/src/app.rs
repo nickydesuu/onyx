@@ -59,6 +59,8 @@ const TIMER_REBUILD: usize = 3;
 const TIMER_TRAY: usize = 4;
 const TIMER_GAMES: usize = 5;
 const TIMER_FRONT: usize = 6;
+const TIMER_BACK: usize = 7;
+const TIMER_LOCK: usize = 8;
 
 const ICON_PX: u32 = 64;
 
@@ -114,6 +116,8 @@ struct App {
     clear: u8,
     /// Attempts left to bring the launcher in front of Start.
     tries: u8,
+    /// Attempts left to give the focus back to the game.
+    returns: u8,
     /// When the launcher last lost the focus.
     launcher_left: std::time::Instant,
     /// Full-screen game or video on top.
@@ -183,6 +187,7 @@ pub fn run() -> Result<()> {
             quiet: None,
             clear: 0,
             tries: 0,
+            returns: 0,
             launcher_left: std::time::Instant::now(),
             covered: None,
         };
@@ -279,8 +284,8 @@ impl App {
         } else if !self.is_ours(front) {
             self.active = HWND::default();
         }
-        // Opening the launcher over a video does not mean the video is gone.
-        if !self.is_ours(front) {
+        // Opening the launcher or Start over a game does not mean it is gone.
+        if !apps::is_passing(front) {
             let now = apps::fullscreen();
             if std::mem::replace(&mut self.covered, now) != now {
                 log::write(match now {
@@ -466,6 +471,17 @@ impl App {
         }
     }
 
+    /// Without this, closing the launcher over a full-screen game can leave no
+    /// window with the focus: the game goes silent and ignores clicks.
+    fn back_to_game(&mut self) {
+        if self.quiet.is_some() && !self.launcher.chose {
+            self.returns = 25;
+            if !apps::give_back_focus() {
+                unsafe { SetTimer(Some(self.control), TIMER_BACK, 40, None) };
+            }
+        }
+    }
+
     fn toggle_launcher(&mut self) {
         let in_front = apps::foreground() == self.launcher.hwnd;
         report(if self.launcher.open && in_front {
@@ -596,10 +612,19 @@ impl App {
     fn control_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) {
         match msg {
             MSG_LAUNCHER => self.toggle_launcher(),
-            // Taking the focus from Start makes it close by itself.
+            WM_HOTKEY if self.quiet.is_some() => {
+                apps::unlock_front();
+                // Long enough to open the launcher, or to give the focus back.
+                unsafe { SetTimer(Some(self.control), TIMER_LOCK, 1200, None) };
+            }
+            // Start is closing: the launcher takes its place.
             MSG_START if self.quiet.is_some() && self.shared.config.launcher.win_key => {
                 // The key pressed again with the launcher open only closes it.
-                if self.launcher_left.elapsed().as_millis() > 400 {
+                if self.launcher.open || self.launcher_left.elapsed().as_millis() < 400 {
+                    report(self.launcher.hide(&self.shared));
+                    self.back_to_game();
+                } else {
+                    let _ = unsafe { KillTimer(Some(self.control), TIMER_BACK) };
                     report(self.launcher.show(&self.shared));
                     self.tries = 12;
                     unsafe { SetTimer(Some(self.control), TIMER_FRONT, 40, None) };
@@ -659,9 +684,18 @@ impl App {
                         // In case the studio closed without saying so.
                         self.preview();
                     }
+                    TIMER_LOCK => apps::lock_front(),
+                    TIMER_BACK if !self.launcher.open && self.returns > 0 => {
+                        self.returns -= 1;
+                        if !apps::give_back_focus() {
+                            unsafe { SetTimer(Some(self.control), TIMER_BACK, 40, None) };
+                        }
+                    }
                     TIMER_FRONT if self.launcher.open => {
                         if apps::foreground() == self.launcher.hwnd {
-                            self.tries = 0;
+                            // From now on it closes if it ever loses the focus.
+                            self.tries = 1;
+                            unsafe { SetTimer(Some(self.control), TIMER_FRONT, 200, None) };
                         } else if self.tries > 0 {
                             self.tries -= 1;
                             apps::activate(self.launcher.hwnd);
@@ -669,6 +703,7 @@ impl App {
                         } else {
                             // Better closed than open and deaf to the keyboard.
                             report(self.launcher.hide(&self.shared));
+                            self.back_to_game();
                         }
                     }
                     TIMER_WINDOWS => self.refresh(),
@@ -707,6 +742,7 @@ impl App {
             return self.control_message(msg, wp, lp);
         }
         if hwnd == self.launcher.hwnd {
+            let was_open = self.launcher.open;
             let l = &mut self.launcher;
             let s = &self.shared;
             let chosen = match msg {
@@ -728,6 +764,10 @@ impl App {
                 Ok(Some(c)) => self.command(c),
                 Ok(None) => {}
                 Err(e) => report(Err(e)),
+            }
+            // Closed with Esc.
+            if was_open && !self.launcher.open {
+                self.back_to_game();
             }
             return;
         }
@@ -1086,7 +1126,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 
     let ours = matches!(
         msg,
-        WM_KEYDOWN | WM_CHAR | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CLOSE | WM_TIMER
+        WM_KEYDOWN | WM_CHAR | WM_HOTKEY | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CLOSE | WM_TIMER
             | WM_DISPLAYCHANGE | MSG_LAUNCHER | MSG_REPLY | MSG_APPBAR | MSG_DEACTIVATED | MSG_WINDOWS
             | MSG_AUDIO | MSG_NETWORK | MSG_TRAY | MSG_RELOAD | MSG_MENU | MSG_START | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL
     ) || (msg != 0 && msg == TASKBAR_CREATED.get());

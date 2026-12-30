@@ -119,6 +119,8 @@ pub struct Launcher {
     results: Vec<Entry>,
     selected: usize,
     pub open: bool,
+    /// Closed by opening something, which gets the focus instead.
+    pub chose: bool,
     scale: f32,
     /// Ignore the pointer until it really moves, so opening under a still
     /// mouse does not steal the selection.
@@ -152,6 +154,7 @@ impl Launcher {
             results: Vec::new(),
             selected: 0,
             open: false,
+            chose: false,
             scale: 0.0,
             mouse: None,
         })
@@ -169,6 +172,7 @@ impl Launcher {
         win::set_rect(self.hwnd, RECT { left, top, right: left + w, bottom: top + h });
 
         self.open = true;
+        self.chose = false;
         self.query.clear();
         self.mouse = None;
         self.search(s)?;
@@ -446,6 +450,7 @@ impl Launcher {
 
     fn run(&mut self, s: &Shared, i: usize) -> Result<Option<Command>> {
         let Some(entry) = self.results.get(i).cloned() else { return Ok(None) };
+        self.chose = true;
         self.hide(s)?;
         match entry {
             Entry::Command(c) => Ok(Some(c)),

@@ -172,6 +172,11 @@ fn send(keys: &[(VIRTUAL_KEY, bool)]) -> bool {
     unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) == inputs.len() as u32 }
 }
 
+/// Whether a game must not notice us.
+pub fn may_inject() -> bool {
+    MAY_INJECT.load(Relaxed)
+}
+
 /// With `false`, nothing here ever simulates a key.
 pub fn allow_injection(on: bool) {
     MAY_INJECT.store(on, Relaxed);

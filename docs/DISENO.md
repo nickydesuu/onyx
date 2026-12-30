@@ -216,4 +216,8 @@ Por defecto Onyx sigue puesto sin ganchos de teclado ni ratón y sin inyectar te
 
 Queda `onyx.exe --after-game`: sin ganchos, ventanas ni atajos, mira cada 2 s si el juego sigue abierto y vuelve tras tres respuestas negativas seguidas. Probado el 2026-12-30 con un programa simulado, no con un antitrampas real.
 
-**Tecla Windows sin gancho:** `RegisterHotKey(MOD_WIN, VK_LWIN)` funciona y da a Onyx permiso para ponerse delante, pero llega al pulsar, antes de saber si es Win+E, y no evita que se abra Inicio. Por eso solo sirve de permiso: cuando `EVENT_SYSTEM_FOREGROUND` anuncia el Inicio, se le envía `WM_CLOSE` y se muestra el lanzador. Quitarle el foco directamente falla siempre. Probado 10 de 10, unos 60 ms, con un juego simulado en ventana.
+**Tecla Windows sin gancho:** `RegisterHotKey(MOD_WIN, VK_LWIN)` funciona, pero llega al pulsar, antes de saber si es Win+E, y no evita que se abra Inicio. En ese instante Windows sí deja cambiar `SPI_SETFOREGROUNDLOCKTIMEOUT`: se pone a 0 durante 1,2 s y después se restaura. Cuando `EVENT_SYSTEM_FOREGROUND` anuncia el Inicio, se le envía `WM_CLOSE` y se muestra el lanzador.
+
+Al cerrarlo hay que **devolver el foco al juego a propósito**. Si no, puede quedar sin foco ninguna ventana, y el juego se calla e ignora los clics; pasó con Fortnite en la 0.4.1. No se usa `AttachThreadInput` con juegos: ata su entrada a la nuestra.
+
+Probado el 2026-12-30 con un juego simulado a pantalla completa sin bordes: 10 de 10 al abrir y al volver, y sin quedarse colgado pulsando la tecla hasta 13 veces seguidas.

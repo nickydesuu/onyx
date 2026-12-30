@@ -201,6 +201,10 @@ pub fn activate(hwnd: HWND) {
         if SetForegroundWindow(hwnd).as_bool() && GetForegroundWindow() == hwnd {
             return;
         }
+        // Joining the input of a game could stall it, and looks suspicious.
+        if !crate::keyboard::may_inject() {
+            return;
+        }
         let other = GetWindowThreadProcessId(GetForegroundWindow(), None);
         let me = GetCurrentThreadId();
         if other != 0 && other != me && AttachThreadInput(me, other, true).as_bool() {
@@ -276,18 +280,22 @@ pub fn end_process(pid: u32) -> bool {
 ///
 /// Windows only lets us come to the front if it has just handed us a key, so
 /// the Windows key is also registered as a hotkey. That arrives when the key
-/// goes down, before knowing whether it is part of Win+E, so it does nothing.
+/// goes down, before knowing whether it is part of Win+E, so all it does is
+/// `unlock_front`.
 pub struct StartWatch(HWINEVENTHOOK, HWND);
 
 const HOTKEYS: [(i32, u32); 2] = [(0x4F1, 0x5B), (0x4F2, 0x5C)];
 
 static START_TARGET: AtomicIsize = AtomicIsize::new(0);
+/// The last window in front that was neither ours nor part of Start.
+static LAST_APP: AtomicIsize = AtomicIsize::new(0);
 static START_MESSAGE: AtomicU32 = AtomicU32::new(0);
 
 impl StartWatch {
     pub fn new(target: HWND, message: u32) -> Option<Self> {
         START_TARGET.store(target.0 as isize, Relaxed);
         START_MESSAGE.store(message, Relaxed);
+        note_app(unsafe { GetForegroundWindow() });
         let (from, to) = (EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND);
         let hook = unsafe { SetWinEventHook(from, to, None, Some(on_foreground), 0, 0, WINEVENT_OUTOFCONTEXT) };
         if hook.is_invalid() {
@@ -305,18 +313,87 @@ impl Drop for StartWatch {
         for (id, _) in HOTKEYS {
             let _ = unsafe { UnregisterHotKey(Some(self.1), id) };
         }
+        lock_front();
         let _ = unsafe { UnhookWinEvent(self.0) };
     }
 }
 
-unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
+/// Milliseconds during which Windows refuses to change the window in front,
+/// as they were before `unlock_front`. MAX means that nothing is changed.
+static FRONT_LOCK: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// For a moment, lets us come to the front. Only works right after a hotkey.
+/// The change is not saved: signing out also undoes it.
+pub fn unlock_front() {
+    unsafe {
+        let mut before = 0u32;
+        let read = SystemParametersInfoW(
+            SPI_GETFOREGROUNDLOCKTIMEOUT,
+            0,
+            Some(&mut before as *mut u32 as *mut _),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        );
+        if read.is_ok() && before != 0 && set_front_lock(0) {
+            FRONT_LOCK.store(before, Relaxed);
+        }
+    }
+}
+
+/// Undoes `unlock_front`, so that no other program can steal the focus.
+pub fn lock_front() {
+    let before = FRONT_LOCK.load(Relaxed);
+    if before != u32::MAX && set_front_lock(before) {
+        FRONT_LOCK.store(u32::MAX, Relaxed);
+    }
+}
+
+fn set_front_lock(ms: u32) -> bool {
+    // The value travels in the place of the pointer.
+    let value = Some(ms as usize as *mut _);
+    unsafe { SystemParametersInfoW(SPI_SETFOREGROUNDLOCKTIMEOUT, 0, value, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0)) }.is_ok()
+}
+
+fn is_start(hwnd: HWND) -> bool {
     if crate::class_name(hwnd) != "Windows.UI.Core.CoreWindow" {
-        return;
+        return false;
     }
     let mut pid = 0;
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
     let exe = exe_path(pid).unwrap_or_default().to_lowercase();
-    if exe.ends_with("\\startmenuexperiencehost.exe") || exe.ends_with("\\searchhost.exe") {
+    exe.ends_with("\\startmenuexperiencehost.exe") || exe.ends_with("\\searchhost.exe")
+}
+
+/// In front only while Windows changes from one window to another.
+pub fn is_passing(hwnd: HWND) -> bool {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    hwnd.is_invalid()
+        || pid == unsafe { GetCurrentProcessId() }
+        || crate::class_name(hwnd) == "ForegroundStaging"
+        || is_start(hwnd)
+}
+
+fn note_app(hwnd: HWND) {
+    if !is_passing(hwnd) {
+        LAST_APP.store(hwnd.0 as isize, Relaxed);
+    }
+}
+
+/// Gives the focus back to the window that had it before the launcher. Returns
+/// true once that is settled: it is in front, or the user chose another one.
+pub fn give_back_focus() -> bool {
+    let app = HWND(LAST_APP.load(Relaxed) as *mut _);
+    let front = foreground();
+    if front == app || !is_passing(front) || !exists(app) {
+        return true;
+    }
+    let _ = unsafe { SetForegroundWindow(app) };
+    foreground() == app
+}
+
+unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, hwnd: HWND, _: i32, _: i32, _: u32, _: u32) {
+    note_app(hwnd);
+    if is_start(hwnd) {
         let target = HWND(START_TARGET.load(Relaxed) as *mut _);
         let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)) };
         let _ = unsafe { PostMessageW(Some(target), START_MESSAGE.load(Relaxed), WPARAM(0), LPARAM(0)) };
