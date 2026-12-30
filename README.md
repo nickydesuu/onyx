@@ -1,101 +1,72 @@
-# appcustom
+<p align="center"><img src="assets/banner.jpg" alt="Onyx" width="760"></p>
 
-Barra de tareas y lanzador para Windows 11, escritos en Rust. Sustituyen a los de Windows sin inyectar código en otros programas y sin privilegios de administrador.
+[Español](README.es.md)
 
-> **Estado: en desarrollo.** Nombre provisional. Dentro de las carpetas se usa el menú contextual de Windows.
+# Onyx
 
-## Qué hace
+A minimalist taskbar, launcher and desktop menu for Windows 11, written in Rust. It replaces the native ones from the outside: no code is injected into other programs and no administrator rights are needed.
 
-- **Oculta la barra de Windows** y pone una propia en cada monitor: un dock flotante con ocultación automática en el principal y una barra fija en los demás.
-- **La tecla Windows sola abre el lanzador.** Los atajos con Win no se bloquean.
-- **Junto al reloj:** iconos de otros programas, red y volumen. La rueda sobre el altavoz cambia el volumen; el clic abre un panel. El icono de red abre la lista de redes de Windows.
-- **Clic derecho en el escritorio:** menú propio en el fondo. Sobre un icono sale el de Windows; con Mayús, también en el fondo.
-- **A pantalla completa se aparta:** retira los ganchos de teclado y ratón y las barras. Mientras juegas, la tecla Windows abre el Inicio normal.
-- **Si falla, devuelve Windows a su estado.** Un segundo proceso vigila al principal.
+> **In development.** The right-click menu inside folders is still the one from Windows.
 
-## Volver a Windows
+## Features
 
-Cualquiera de estas opciones restaura la barra original:
+- **A bar on every display**, each with its own settings: floating dock or edge to edge, always visible or hidden until needed.
+- **A dock that adapts.** When it is always visible, it stretches into a full-width strip while a window is maximized.
+- **Launcher on the Windows key.** `Win+E`, `Win+D` and the rest keep working.
+- **Right-click an app** to open a new window, pin it, close it or end its task. Middle-click opens another window.
+- **Status area** with other programs' icons, network and volume. Scroll over the speaker to change the volume.
+- **Its own desktop menu**, with room for your own commands.
+- **Onyx Studio**, a visual editor that applies every change to the real bar at once. Nothing stays running when you close it.
+- **English and Spanish.**
+- About 20 MB of memory and no measurable CPU use while idle.
 
-1. `Ctrl+Mayús+Alt+R`
-2. Escribir "Restaurar Windows" en el lanzador
-3. `appcustom-daemon.exe --restore`
+## Install
 
-Si nada responde, abre el Administrador de tareas (`Ctrl+Mayús+Esc`) y reinicia "Explorador de Windows".
+Download `onyx.exe` and `onyx-studio.exe` from [Releases](https://github.com/nickydesuu/onyx/releases/latest), keep them together in a folder of yours and open `onyx.exe`. The programs are not signed, so Windows may show a warning the first time.
 
-## Instalar
+To customize it, press the Windows key and type "customize". To update, open **Updates** in Onyx Studio.
 
-Descarga `appcustom-daemon.exe` y `appcustom-studio.exe` de [Releases](https://github.com/nickydesuu/appcustom/releases/latest), ponlos juntos en una carpeta tuya y abre `appcustom-daemon.exe`. Los programas no están firmados, así que Windows puede mostrar un aviso la primera vez.
+**Games with anti-cheat:** close Onyx before playing. It steps aside in full screen, but it has not been tested with them.
 
-Para actualizar, abre el configurador y ve a **Actualizaciones**.
+## Back to Windows
 
-**Juegos con antitrampas:** ciérralo antes de jugar. Se aparta a pantalla completa, pero no está probado con ellos.
+Any of these brings the original taskbar back:
 
-## Compilar
+1. `Ctrl+Shift+Alt+R`, which works even if Onyx hangs
+2. Type "Restore Windows" in the launcher
+3. `onyx.exe --restore`
 
-Hacen falta [Rust](https://rustup.rs) y Visual Studio Build Tools con C++ y el SDK de Windows.
+A second, tiny process watches the first one and restores Windows if it crashes.
+
+## Settings file
+
+Everything lives in `%USERPROFILE%\.onyx\config.toml`, and the studio keeps your comments there. Your own desktop menu entries go like this:
+
+```toml
+[[menu.command]]
+name = "My projects"
+run = 'C:\Users\me\Projects'
+```
+
+## Known limits
+
+- With an administrator program in front, the Windows key may open the usual Start menu.
+- `Win+T`, `Win+B` and `Win+1…9` still point to the hidden native taskbar.
+- Tray icons of administrator programs may not react to clicks.
+- There is no battery indicator, and the clock does not open the calendar.
+- The launcher does not support input methods such as Japanese or Chinese.
+
+## Build
+
+You need [Rust](https://rustup.rs) and the Visual Studio Build Tools with C++ and the Windows SDK.
 
 ```powershell
 cargo test --workspace
 cargo build --release
-.\target\release\appcustom-daemon.exe
 ```
 
-## Ajustes
+Pushing to `main` with a new `version` in `Cargo.toml` publishes a release. The design notes are in [docs/DISENO.md](docs/DISENO.md), in Spanish.
 
-Abre `appcustom-studio.exe`, o escribe "Configurar la barra" en el lanzador. Los cambios se guardan y se ven al momento en la barra real. Ahí también está la opción de abrir la barra al iniciar Windows, apagada de fábrica. Al cerrarlo no queda nada en marcha.
+## License
 
-También se puede editar a mano `%USERPROFILE%\.appcustom\config.toml`. Después, escribe "Recargar ajustes de la barra" en el lanzador. El configurador respeta tus comentarios en ese archivo. Para dar a un monitor su propia regla:
-
-```toml
-[[monitor]]
-id = "GSM5BB4"      # parte del identificador; aparece en daemon.log
-style = "edge"      # "dock" o "edge"
-auto_hide = false
-height = 44.0
-icon_size = 26.0
-all_windows = false # solo las ventanas de ese monitor
-```
-
-`theme.glass = false` pinta negro puro para OLED.
-
-**Velocidad de las animaciones:** escribe "animaciones" en el lanzador y elige lentas, normales, rápidas o ninguna. En el archivo es `speed` dentro de `[motion]`: `slow`, `normal`, `fast` u `off`.
-
-**Comandos propios en el menú del escritorio:** añade uno o varios bloques al archivo. `run` admite programas, archivos, carpetas y direcciones web; `args` es opcional.
-
-```toml
-[[menu.command]]
-name = "Mis proyectos"
-run = 'C:\Users\yo\Proyectos'
-```
-
-**Iconos siempre visibles:** se respetan los que actives en Configuración de Windows > Personalización > Barra de tareas > Otros iconos de la bandeja del sistema. El resto queda tras la flecha. El cambio se aplica al abrir ese panel.
-
-## Límites conocidos
-
-- Los iconos de programas abiertos como administrador pueden no responder a los clics.
-- No hay indicador de batería, y el reloj no abre el calendario.
-- Con un programa abierto como administrador en primer plano, la tecla Windows puede abrir el Inicio normal.
-- `Win+T`, `Win+B` y `Win+1…9` siguen apuntando a la barra nativa oculta.
-- El buscador no admite teclados con composición (japonés, chino…).
-- Si el controlador gráfico se reinicia, hay que reiniciar el programa.
-
-## Estructura
-
-| Carpeta | Contenido |
-|---|---|
-| `crates/core` | Ajustes, estado de restauración, búsqueda y lógica de la tecla Windows |
-| `crates/win_hooks` | Barra nativa, teclado, monitores y ventanas |
-| `crates/ui` | Dibujo y animaciones |
-| `crates/daemon` | Barra, lanzador y vigilante |
-| `crates/studio` | Configurador visual, hecho con [Slint](https://slint.dev) |
-
-El diseño y sus porqués están en [docs/DISENO.md](docs/DISENO.md).
-
-## Publicar una versión
-
-Cambia `version` en `Cargo.toml` (por ejemplo, de `0.1.0` a `0.2.0`), ejecuta `cargo check` para que `Cargo.lock` se entere y haz push a `main`. GitHub la prueba, la compila y la publica sola en unos minutos. Con el mismo número no publica nada, solo pasa las pruebas.
-
-## Licencia
-
-[MIT](LICENSE). El configurador usa [Slint](https://slint.dev) con su licencia gratuita, que pide mostrar su logotipo.
+[MIT](LICENSE). Onyx Studio uses [Slint](https://slint.dev) under its royalty-free license.

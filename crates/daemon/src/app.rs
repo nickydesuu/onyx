@@ -6,11 +6,14 @@ use crate::{
     guard,
     launcher::{self, Command, Launcher},
     log,
-    menu::{Action, Menu},
+    menu::{Action, AppInfo, Menu},
     status::{Status, Zone},
     win,
 };
-use shell_core::{config::Config, files};
+use shell_core::{
+    config::{Config, Pin},
+    files, lang,
+};
 use shell_ui::{
     icons::{Loader, Reply, Request, APPS_FOLDER},
     Bitmap, Gfx, Rgba,
@@ -95,6 +98,11 @@ struct App {
     watcher: Option<taskbar::Watcher>,
     /// Foreground window before the launcher or a bar click.
     active: HWND,
+    /// Open windows, most recent first.
+    windows: Vec<apps::AppWindow>,
+    zoom: Option<apps::ZoomWatch>,
+    /// Bar that the open card or menu belongs to.
+    holder: HWND,
 }
 
 thread_local! {
@@ -121,7 +129,7 @@ pub fn run() -> Result<()> {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         win::register(Some(window_proc))?;
         // A real top-level window: message-only ones miss broadcasts.
-        let control = win::create(w!("appcustom control"), WS_EX_TOOLWINDOW, RECT::default())?;
+        let control = win::create(w!("Onyx control"), WS_EX_TOOLWINDOW, RECT::default())?;
         CONTROL.set(control);
         TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         SHELL_HOOK.set(RegisterWindowMessageW(w!("SHELLHOOK")));
@@ -129,6 +137,7 @@ pub fn run() -> Result<()> {
         let config = load_config();
         let mut gfx = Gfx::new()?;
         gfx.time_scale = config.motion.speed.duration();
+        lang::choose(config.language);
         let shared = Shared {
             gfx,
             config,
@@ -152,6 +161,9 @@ pub fn run() -> Result<()> {
             explorer: 0,
             watcher: None,
             active: HWND::default(),
+            windows: Vec::new(),
+            zoom: None,
+            holder: HWND::default(),
         };
 
         // The guard must exist before anything in Windows changes.
@@ -227,7 +239,15 @@ impl App {
             sources.push(w.exe.clone());
             self.shared.want_icon(w.group(), sources);
         }
+        for p in &self.shared.config.pin {
+            self.shared.want_icon(&p.key, vec![p.target.clone(), p.key.clone()]);
+        }
         let front = apps::foreground();
+        if self.zoom.as_ref().map(|z| z.window()) != Some(front) {
+            // The old one goes first: they share the window being watched.
+            self.zoom = None;
+            self.zoom = apps::ZoomWatch::new(front, self.control, MSG_WINDOWS);
+        }
         if list.iter().any(|w| w.hwnd == front) {
             self.active = front;
         } else if !self.is_ours(front) {
@@ -242,6 +262,7 @@ impl App {
             b.set_fullscreen(covered == Some(b.monitor.handle));
             report(b.update(&self.shared, &list, self.active));
         }
+        self.windows = list;
     }
 
     fn is_ours(&self, h: HWND) -> bool {
@@ -253,7 +274,7 @@ impl App {
         unsafe { SetTimer(Some(self.control), TIMER_CLOCK, wait, None) };
         self.shared.status.poll_network();
         for b in &mut self.bars {
-            report(b.paint_chrome(&self.shared));
+            report(b.tick(&self.shared));
         }
     }
 
@@ -268,9 +289,6 @@ impl App {
         if self.flyout.open.is_some() {
             self.flyout_closed = std::time::Instant::now();
         }
-        for b in &mut self.bars {
-            b.pinned = false;
-        }
         report(self.flyout.hide(&self.shared));
     }
 
@@ -282,8 +300,8 @@ impl App {
         if card == Card::Tray {
             tray::reload_promoted();
         }
-        if let Some(b) = self.bars.iter_mut().find(|b| b.hwnd == bar) {
-            b.pinned = true;
+        if let Some(b) = self.bars.iter().find(|b| b.hwnd == bar) {
+            self.holder = bar;
             report(self.flyout.show(&self.shared, card, x, b.top(), b.monitor.rect, b.monitor.scale));
         }
     }
@@ -335,7 +353,8 @@ impl App {
                 Zone::Tray(_) => {}
             },
             Click::Launcher => self.toggle_launcher(),
-            Click::Group(list) => {
+            Click::App { key, windows } if windows.is_empty() => self.launch(&key),
+            Click::App { windows: list, .. } => {
                 let list: Vec<HWND> = list.into_iter().filter(|h| apps::exists(*h)).collect();
                 let front = apps::foreground();
                 match list.iter().position(|h| *h == front) {
@@ -353,12 +372,28 @@ impl App {
         }
     }
 
+    /// What the bar knows about one of its apps.
+    fn app_info(&self, key: &str, windows: Vec<HWND>) -> AppInfo {
+        let pinned = self.shared.config.pin.iter().find(|p| p.key == key);
+        let pin = pinned.cloned().unwrap_or_else(|| {
+            let w = self.windows.iter().find(|w| w.group() == key);
+            let (id, exe) = w.map_or((None, key), |w| (w.app_id.as_deref(), w.exe.as_str()));
+            let (name, target) = self.launcher.describe(id, exe);
+            Pin { name, key: key.to_string(), target }
+        });
+        AppInfo { pin, pinned: pinned.is_some(), windows }
+    }
+
+    fn launch(&self, key: &str) {
+        launcher::open(self.app_info(key, Vec::new()).pin.target);
+    }
+
     /// Applies the settings file. Only bars whose own rule changed are built
     /// again, so dragging a slider in the studio stays smooth.
     fn reload(&mut self) {
         let config = load_config();
         self.shared.gfx.time_scale = config.motion.speed.duration();
-        let theme_changed = config.theme != self.shared.config.theme;
+        let theme_changed = lang::choose(config.language) || config.theme != self.shared.config.theme;
         self.shared.config = config;
         if theme_changed {
             self.launcher.invalidate();
@@ -369,7 +404,8 @@ impl App {
             let rule = self.shared.config.rule(&m.device_path, m.primary).clone();
             let old = bars.iter().position(|b| b.monitor.handle == m.handle).map(|i| bars.remove(i));
             match old {
-                Some(mut b) if *b.rule() == rule => {
+                Some(mut b) if b.accepts(&rule) => {
+                    b.set_stretch(rule.stretch);
                     if theme_changed {
                         report(b.repaint(&self.shared));
                     }
@@ -405,7 +441,7 @@ impl App {
                 self.change_config(|c| c.motion.speed = speed);
             }
             Command::Config => {
-                let studio = std::env::current_exe().map(|p| p.with_file_name("appcustom-studio.exe"));
+                let studio = std::env::current_exe().map(|p| p.with_file_name("onyx-studio.exe"));
                 let target = studio.ok().filter(|p| p.exists()).unwrap_or_else(config_path);
                 launcher::open(target.to_string_lossy().into_owned());
             }
@@ -426,7 +462,7 @@ impl App {
                 report(self.menu.hide(&self.shared))
             }
             MSG_DEACTIVATED => self.close_card(),
-            MSG_MENU => report(self.menu.show(&self.shared, mouse::unpack(lp))),
+            MSG_MENU => report(self.menu.show_desktop(&self.shared, mouse::unpack(lp))),
             MSG_AUDIO => {
                 if self.shared.status.update_volume(wp.0 == 1) {
                     self.status_changed();
@@ -481,6 +517,14 @@ impl App {
     }
 
     fn message(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
+        self.dispatch(hwnd, msg, wp, lp);
+        let held = self.flyout.open.is_some() || self.menu.open;
+        for b in &mut self.bars {
+            b.pinned = held && b.hwnd == self.holder;
+        }
+    }
+
+    fn dispatch(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
         let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
         if hwnd == self.control {
             return self.control_message(msg, wp, lp);
@@ -541,7 +585,22 @@ impl App {
                             self.click(c, hwnd);
                         }
                     }
+                    WM_RBUTTONUP if b.zone_at(x, y).is_none() => {
+                        let (top, app) = (b.top(), b.app_at(x, y));
+                        self.holder = hwnd;
+                        let (at, app) = match app {
+                            Some((key, windows, at)) => (at, Some(self.app_info(&key, windows))),
+                            None => (win::cursor().x, None),
+                        };
+                        report(self.menu.show_bar(&self.shared, at, top, app));
+                    }
                     _ => {}
+                }
+            }
+            // Middle click opens another window, as in Windows.
+            WM_MBUTTONUP => {
+                if let Some((key, ..)) = b.app_at(x, y) {
+                    self.launch(&key);
                 }
             }
             WM_MOUSEWHEEL => {
@@ -621,6 +680,21 @@ impl App {
             Action::Studio => self.command(Command::Config),
             Action::Run(c) => launcher::open_with(c.run, c.args, desktop::folder()),
             Action::NativeMenu => desktop::native_menu(at),
+            Action::Focus(h) => apps::activate(h),
+            Action::Launch(target) => launcher::open(target),
+            Action::Close(list) => list.into_iter().for_each(apps::close),
+            Action::End(list) => {
+                if !apps::end(&list) {
+                    log::write("could not end a task, it may be running as administrator");
+                }
+            }
+            Action::Pin(pin) => self.change_config(|c| {
+                c.pin.retain(|p| p.key != pin.key);
+                c.pin.push(pin);
+            }),
+            Action::Unpin(key) => self.change_config(|c| c.pin.retain(|p| p.key != key)),
+            Action::TaskManager => launcher::open("taskmgr.exe".into()),
+            Action::RestoreWindows => self.command(Command::Restore),
         }
     }
 
@@ -767,7 +841,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         msg,
         WM_KEYDOWN | WM_CHAR | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CLOSE | WM_TIMER
             | WM_DISPLAYCHANGE | MSG_LAUNCHER | MSG_REPLY | MSG_APPBAR | MSG_DEACTIVATED | MSG_WINDOWS
-            | MSG_AUDIO | MSG_NETWORK | MSG_TRAY | MSG_RELOAD | MSG_MENU | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEWHEEL
+            | MSG_AUDIO | MSG_NETWORK | MSG_TRAY | MSG_RELOAD | MSG_MENU | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL
     ) || (msg != 0 && msg == TASKBAR_CREATED.get());
     if ours {
         let busy = APP.with(|a| match a.try_borrow_mut() {

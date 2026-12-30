@@ -4,7 +4,8 @@
 pub mod config;
 pub mod files;
 pub mod journal;
+pub mod lang;
 pub mod search;
 pub mod winkey;
 
-pub const APP_NAME: &str = "appcustom";
+pub const APP_NAME: &str = "Onyx";

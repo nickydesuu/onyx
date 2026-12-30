@@ -115,7 +115,8 @@ component Page inherits ScrollView {
 }
 
 export component Studio inherits Window {
-    title: "appcustom Studio";
+    title: "Onyx Studio";
+    icon: @image-url("img/onyx.png");
     preferred-width: 1000px;
     preferred-height: 740px;
     min-width: 860px;
@@ -135,13 +136,24 @@ export component Studio inherits Window {
                 spacing: 4px;
                 HorizontalLayout {
                     height: 56px;
-                    padding-left: 12px;
+                    padding-left: 6px;
                     padding-bottom: 12px;
+                    spacing: 10px;
+                    alignment: start;
+                    VerticalLayout {
+                        alignment: center;
+                        Image {
+                            width: 34px;
+                            height: 34px;
+                            source: @image-url("img/mark.png");
+                        }
+                    }
                     Text {
-                        text: "appcustom";
+                        text: "ONYX";
                         color: Ink.text;
                         font-size: 18px;
-                        font-weight: 600;
+                        font-weight: 700;
+                        letter-spacing: 1.5px;
                         vertical-alignment: center;
                     }
                 }
@@ -318,6 +330,11 @@ export component Studio inherits Window {
                         hint: Cfg.t("Aparece al llevar el ratón al borde inferior. Protege las pantallas OLED.", "Appears when the mouse reaches the bottom edge. Protects OLED displays.");
                         Toggle { on <=> Cfg.auto-hide; toggled => { Cfg.edited(); } }
                     }
+                    if Cfg.enabled && Cfg.dock && !Cfg.auto-hide: Row {
+                        title: Cfg.t("Estirar al maximizar", "Stretch under maximized windows");
+                        hint: Cfg.t("El dock pasa a ocupar todo el ancho mientras haya una ventana maximizada.", "The dock fills the whole width while a window is maximized.");
+                        Toggle { on <=> Cfg.stretch; toggled => { Cfg.edited(); } }
+                    }
                     if Cfg.enabled: Row {
                         title: Cfg.t("Ventanas de todos los monitores", "Windows from every display");
                         hint: Cfg.t("Apagado muestra solo las de este monitor.", "Off shows only the ones on this display.");
@@ -347,6 +364,21 @@ export component Studio inherits Window {
             if root.page == 3: Page {
                 title: Cfg.t("Comportamiento", "Behavior");
                 preview: false;
+                Card {
+                    Row {
+                        title: Cfg.t("Idioma", "Language");
+                        hint: Cfg.t("Se aplica a la barra, los menús y esta ventana.", "Applies to the bar, the menus and this window.");
+                        Segmented {
+                            cell: 104px;
+                            options: [Cfg.t("Automático", "Automatic"), "Español", "English"];
+                            current: Cfg.language;
+                            picked(i) => {
+                                Cfg.language = i;
+                                Cfg.edited();
+                            }
+                        }
+                    }
+                }
                 Card {
                     Row {
                         title: Cfg.t("Animaciones", "Animations");
@@ -431,7 +463,7 @@ export component Studio inherits Window {
                     }
                     Row {
                         title: Cfg.t("Archivo de ajustes", "Settings file");
-                        hint: "%USERPROFILE%\\.appcustom\\config.toml";
+                        hint: "%USERPROFILE%\\.onyx\\config.toml";
                         Action { text: Cfg.t("Abrir carpeta", "Open folder"); clicked => { Cfg.open-folder(); } }
                     }
                 }

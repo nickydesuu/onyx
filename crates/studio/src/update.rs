@@ -16,8 +16,13 @@ use std::{
 use win_hooks::signal::daemon_running;
 
 const OWNER: &str = "https://github.com/nickydesuu/";
-const LATEST: &str = "https://api.github.com/repos/nickydesuu/appcustom/releases/latest";
-const PROGRAMS: [&str; 2] = ["appcustom-daemon.exe", "appcustom-studio.exe"];
+const LATEST: &str = "https://api.github.com/repos/nickydesuu/onyx/releases/latest";
+const PROGRAMS: [&str; 2] = ["onyx.exe", "onyx-studio.exe"];
+/// The same two programs in version 0.1.0. Releases also carry them under
+/// these names, because that version asks for them when it updates itself.
+const OLD_PROGRAMS: [&str; 2] = ["appcustom-daemon.exe", "appcustom-studio.exe"];
+/// Passed to the new studio after an update.
+pub const UPDATED: &str = "--updated";
 const MAX_PROGRAM: usize = 100 * 1024 * 1024;
 
 #[derive(Debug, PartialEq)]
@@ -216,14 +221,42 @@ pub fn installed(running: &Path) -> PathBuf {
     running.with_file_name(PROGRAMS[1])
 }
 
-/// Removes what an earlier update left behind.
+/// Removes what an earlier update left behind. The previous studio may need a
+/// moment to close, so this keeps trying on another thread.
 pub fn clean_up() {
-    if let Some(dir) = folder() {
-        for name in PROGRAMS {
-            let _ = fs::remove_file(staged(&dir, name));
+    let Some(dir) = folder() else { return };
+    std::thread::spawn(move || {
+        let files: Vec<PathBuf> = PROGRAMS
+            .iter()
+            .chain(&OLD_PROGRAMS)
+            .flat_map(|n| [staged(&dir, n), previous(&dir, n)])
+            .chain(OLD_PROGRAMS.map(|n| dir.join(n)))
+            .collect();
+        for _ in 0..20 {
+            if files.iter().filter(|f| f.exists()).all(|f| fs::remove_file(f).is_ok()) {
+                break;
+            }
+            sleep(Duration::from_millis(500));
         }
-        clean_up_in(&dir);
+    });
+}
+
+/// Version 0.1.0 has just installed this program under its old name. Takes the
+/// new names and returns true if the studio was opened again with its own.
+pub fn take_new_names() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let old_name = exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case(OLD_PROGRAMS[1]));
+    let Some(dir) = exe.parent().filter(|_| old_name) else { return false };
+    let old_bar = dir.join(OLD_PROGRAMS[0]);
+    let copied = fs::copy(&old_bar, dir.join(PROGRAMS[0])).and_then(|_| fs::copy(&exe, dir.join(PROGRAMS[1])));
+    if copied.is_err() {
+        return false;
     }
+    if daemon_running() {
+        let _ = std::process::Command::new(&old_bar).arg("--quit").status();
+        system::run_daemon(&[]);
+    }
+    std::process::Command::new(dir.join(PROGRAMS[1])).arg(UPDATED).spawn().is_ok()
 }
 
 fn clean_up_in(dir: &Path) {
@@ -239,7 +272,7 @@ mod tests {
     fn json(tag: &str, owner: &str, digest: &str, names: &[&str]) -> Vec<u8> {
         let assets: Vec<String> = names
             .iter()
-            .map(|n| format!(r#"{{"name":"{n}","browser_download_url":"{owner}appcustom/releases/download/{tag}/{n}","digest":{digest}}}"#))
+            .map(|n| format!(r#"{{"name":"{n}","browser_download_url":"{owner}onyx/releases/download/{tag}/{n}","digest":{digest}}}"#))
             .collect();
         format!(r#"{{"tag_name":"{tag}","body":" Notes ","assets":[{}]}}"#, assets.join(",")).into_bytes()
     }
@@ -277,7 +310,7 @@ mod tests {
 
     #[test]
     fn swap_is_all_or_nothing() {
-        let dir = std::env::temp_dir().join(format!("appcustom-update-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("onyx-update-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let read = |n: &str| fs::read_to_string(dir.join(n)).unwrap();
         for n in PROGRAMS {

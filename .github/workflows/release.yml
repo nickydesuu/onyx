@@ -37,6 +37,10 @@ jobs:
         run: cargo build --release --locked
       - if: steps.version.outputs.new == 'true'
         name: Publish
+        # Version 0.1.0 was called appcustom and updates itself by these names.
         run: |
+          cd target/release
+          cp onyx.exe appcustom-daemon.exe
+          cp onyx-studio.exe appcustom-studio.exe
           gh release create "${{ steps.version.outputs.tag }}" --target "$GITHUB_SHA" --generate-notes \
-            target/release/appcustom-daemon.exe target/release/appcustom-studio.exe
+            onyx.exe onyx-studio.exe appcustom-daemon.exe appcustom-studio.exe

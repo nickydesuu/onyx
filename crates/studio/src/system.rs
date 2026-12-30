@@ -16,8 +16,9 @@ use windows::{
 };
 
 const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_NAME: PCWSTR = w!("appcustom");
-const DAEMON: &str = "appcustom-daemon.exe";
+const RUN_NAME: PCWSTR = w!("Onyx");
+const OLD_RUN_NAME: PCWSTR = w!("appcustom");
+const DAEMON: &str = "onyx.exe";
 
 pub fn spanish() -> bool {
     unsafe { GetUserDefaultUILanguage() & 0x3FF == 0x0A }
@@ -44,9 +45,26 @@ pub fn open_folder(path: &std::path::Path) {
 }
 
 pub fn autostart() -> bool {
+    starts_with_windows(RUN_NAME)
+}
+
+fn starts_with_windows(name: PCWSTR) -> bool {
     let mut size = 0;
-    let found = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, RUN_NAME, RRF_RT_REG_SZ, None, None, Some(&mut size)) };
+    let found = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, name, RRF_RT_REG_SZ, None, None, Some(&mut size)) };
     found == ERROR_SUCCESS
+}
+
+/// Keeps "start with Windows" on for whoever had it before the new name.
+pub fn adopt_old_autostart() {
+    if starts_with_windows(OLD_RUN_NAME) && set_autostart(true) {
+        unsafe {
+            let mut key = HKEY::default();
+            if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key) == ERROR_SUCCESS {
+                let _ = RegDeleteValueW(key, OLD_RUN_NAME);
+                let _ = RegCloseKey(key);
+            }
+        }
+    }
 }
 
 pub fn set_autostart(on: bool) -> bool {

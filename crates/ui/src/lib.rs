@@ -4,6 +4,7 @@
 //! idle bar executes no code at all.
 
 pub mod icons;
+pub mod shape;
 
 use windows::{
     core::{h, w, Interface, Result},
@@ -138,11 +139,15 @@ impl Gfx {
         Ok(v)
     }
 
-    pub fn solid(&self, (r, g, b, a): Rgba) -> Result<SpriteVisual> {
-        let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+    pub fn solid(&self, color: Rgba) -> Result<SpriteVisual> {
         let v = self.compositor.CreateSpriteVisual()?;
-        v.SetBrush(&self.compositor.CreateColorBrushWithColor(Color { A: c(a), R: c(r), G: c(g), B: c(b) })?)?;
+        v.SetBrush(&self.color_brush(color)?)?;
         Ok(v)
+    }
+
+    fn color_brush(&self, (r, g, b, a): Rgba) -> Result<CompositionColorBrush> {
+        let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        self.compositor.CreateColorBrushWithColor(Color { A: c(a), R: c(r), G: c(g), B: c(b) })
     }
 
     pub fn round_clip(&self, v: &ContainerVisual, w: f32, h: f32, radius: f32) -> Result<()> {
@@ -237,7 +242,14 @@ impl Gfx {
     }
 
     // One axis at a time: windows-rs can box an f32 but not a Vector3.
-    fn spring(&self, v: &Visual, prop: &windows::core::HSTRING, to: f32, damping: f32, ms: i64) -> Result<()> {
+    fn spring(
+        &self,
+        v: &CompositionObject,
+        prop: &windows::core::HSTRING,
+        to: f32,
+        damping: f32,
+        ms: i64,
+    ) -> Result<()> {
         use windows::Foundation::{IReference, PropertyValue};
         let a = self.compositor.CreateSpringScalarAnimation()?;
         a.SetFinalValue(&PropertyValue::CreateSingle(to)?.cast::<IReference<f32>>()?)?;

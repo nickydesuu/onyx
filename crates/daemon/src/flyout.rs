@@ -60,7 +60,7 @@ pub struct Flyout {
 impl Flyout {
     pub fn new(s: &Shared) -> Result<Self> {
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-        let hwnd = win::create(w!("appcustom card"), ex, RECT { left: 0, top: 0, right: 1, bottom: 1 })?;
+        let hwnd = win::create(w!("Onyx card"), ex, RECT { left: 0, top: 0, right: 1, bottom: 1 })?;
         let scene = s.gfx.scene(hwnd)?;
         let (panel, background) = (s.gfx.container()?, s.gfx.container()?);
         push(&scene.root, &panel)?;

@@ -17,6 +17,8 @@ fn main() {
     std::panic::set_hook(Box::new(|p| log::write(&format!("PANIC {p}"))));
     let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
 
+    shell_core::files::adopt_old_home();
+    shell_core::lang::set_system(win::system_spanish());
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["--guard", pid] => guard::run(pid.parse().unwrap_or(0)),

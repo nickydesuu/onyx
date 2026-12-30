@@ -30,7 +30,7 @@ use windows::{
 };
 
 /// Title that tells our window apart from Explorer's.
-pub const TITLE: &str = "appcustom tray";
+pub const TITLE: &str = "Onyx tray";
 /// Side of the pixel data in `TrayIcon`.
 pub const ICON_PX: i32 = 32;
 

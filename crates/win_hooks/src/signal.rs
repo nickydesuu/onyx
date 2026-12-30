@@ -1,5 +1,8 @@
 //! Named objects through which the daemon, its guard and the studio talk. They
 //! only exist inside the current user's session.
+//!
+//! They keep the program's first name, appcustom, on purpose: version 0.1.0
+//! looks for them to know whether the update it installed is running.
 
 use windows::{
     core::{w, PCWSTR},

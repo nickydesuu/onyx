@@ -1,9 +1,10 @@
 //! Open windows, as the taskbar and Alt+Tab would list them.
 
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use windows::{
     core::{w, BOOL, PWSTR},
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, RECT},
+        Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, RECT, WPARAM},
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
             Gdi::{GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST},
@@ -12,10 +13,12 @@ use windows::{
             Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc},
             Threading::{
                 AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, OpenProcess,
-                QueryFullProcessImageNameW, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW, TerminateProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+                PROCESS_TERMINATE,
             },
         },
         UI::{
+            Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK},
             Shell::PropertiesSystem::{IPropertyStore, SHGetPropertyStoreForWindow},
             WindowsAndMessaging::*,
         },
@@ -35,6 +38,7 @@ pub struct AppWindow {
     pub app_id: Option<String>,
     pub exe: String,
     pub monitor: HMONITOR,
+    pub maximized: bool,
 }
 
 impl AppWindow {
@@ -94,6 +98,7 @@ fn describe(hwnd: HWND) -> Option<AppWindow> {
             app_id: app_id(hwnd),
             exe: exe_path(pid).unwrap_or_default(),
             monitor: MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+            maximized: IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool(),
         })
     }
 }
@@ -184,4 +189,172 @@ pub fn minimize(hwnd: HWND) {
 
 pub fn exists(hwnd: HWND) -> bool {
     unsafe { IsWindow(Some(hwnd)) }.as_bool()
+}
+
+pub fn title(hwnd: HWND) -> String {
+    let mut buf = [0u16; 256];
+    let n = unsafe { GetWindowTextW(hwnd, &mut buf) }.max(0) as usize;
+    String::from_utf16_lossy(&buf[..n])
+}
+
+/// Asks a window to close, as its own X button does.
+pub fn close(hwnd: HWND) {
+    let _ = unsafe { PostMessageW(Some(hwnd), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0)) };
+}
+
+/// The process behind a window. Store apps are drawn inside a frame that
+/// belongs to a process shared by all of them, so look inside it.
+fn owner(hwnd: HWND) -> Option<u32> {
+    let pid = |h| {
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+        (pid != 0).then_some(pid)
+    };
+    if crate::class_name(hwnd) == "ApplicationFrameWindow" {
+        let inner = unsafe { FindWindowExW(Some(hwnd), None, w!("Windows.UI.Core.CoreWindow"), None) }.ok()?;
+        return pid(inner);
+    }
+    pid(hwnd)
+}
+
+/// Explorer also draws the desktop, so its windows can only be closed.
+pub fn can_end(hwnd: HWND) -> bool {
+    owner(hwnd).is_some_and(|p| p != crate::taskbar::explorer_pid() && p != unsafe { GetCurrentProcessId() })
+}
+
+/// Ends the programs behind these windows at once. Unsaved work is lost.
+pub fn end(windows: &[HWND]) -> bool {
+    let mut pids: Vec<u32> = windows.iter().filter(|h| can_end(**h)).filter_map(|h| owner(*h)).collect();
+    pids.sort_unstable();
+    pids.dedup();
+    let mut all = true;
+    for pid in pids {
+        all &= unsafe {
+            OpenProcess(PROCESS_TERMINATE, false, pid).and_then(|p| {
+                let r = TerminateProcess(p, 1);
+                let _ = CloseHandle(p);
+                r
+            })
+        }
+        .is_ok();
+    }
+    all
+}
+
+static WATCHED: AtomicIsize = AtomicIsize::new(0);
+static ZOOMED: AtomicBool = AtomicBool::new(false);
+static TARGET: AtomicIsize = AtomicIsize::new(0);
+static MESSAGE: AtomicU32 = AtomicU32::new(0);
+
+/// Posts a message when the watched window is maximised or restored, which
+/// Windows does not announce. Listens to that window's thread only.
+pub struct ZoomWatch(HWINEVENTHOOK);
+
+impl ZoomWatch {
+    pub fn new(hwnd: HWND, target: HWND, message: u32) -> Option<Self> {
+        let mut pid = 0;
+        let thread = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if thread == 0 {
+            return None;
+        }
+        WATCHED.store(hwnd.0 as isize, Relaxed);
+        ZOOMED.store(unsafe { IsZoomed(hwnd) }.as_bool(), Relaxed);
+        TARGET.store(target.0 as isize, Relaxed);
+        MESSAGE.store(message, Relaxed);
+        let (from, to) = (EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE);
+        let hook = unsafe { SetWinEventHook(from, to, None, Some(on_move), pid, thread, WINEVENT_OUTOFCONTEXT) };
+        (!hook.is_invalid()).then_some(Self(hook))
+    }
+
+    pub fn window(&self) -> HWND {
+        HWND(WATCHED.load(Relaxed) as *mut _)
+    }
+}
+
+impl Drop for ZoomWatch {
+    fn drop(&mut self) {
+        let _ = unsafe { UnhookWinEvent(self.0) };
+    }
+}
+
+unsafe extern "system" fn on_move(_: HWINEVENTHOOK, _: u32, hwnd: HWND, object: i32, _: i32, _: u32, _: u32) {
+    if object == OBJID_WINDOW.0 && hwnd.0 as isize == WATCHED.load(Relaxed) {
+        let now = unsafe { IsZoomed(hwnd) }.as_bool();
+        if ZOOMED.swap(now, Relaxed) != now {
+            let target = HWND(TARGET.load(Relaxed) as *mut _);
+            let _ = unsafe { PostMessageW(Some(target), MESSAGE.load(Relaxed), WPARAM(0), LPARAM(0)) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only touches the programs it starts itself.
+    #[test]
+    #[ignore]
+    fn closes_and_ends_the_right_program() {
+        let open = || {
+            let child = std::process::Command::new("charmap.exe").spawn().unwrap();
+            let window = (0..50).find_map(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                all().into_iter().find(|w| owner(w.hwnd) == Some(child.id())).map(|w| w.hwnd)
+            });
+            (child, window.expect("Character Map shows its window"))
+        };
+        let gone = |c: &mut std::process::Child| {
+            (0..30).any(|_| {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                c.try_wait().unwrap().is_some()
+            })
+        };
+        let ((mut a, wa), (mut b, wb)) = (open(), open());
+        assert!(can_end(wa) && title(wa) == title(wb));
+        close(wa);
+        assert!(gone(&mut a));
+        assert!(b.try_wait().unwrap().is_none(), "the other one is untouched");
+        assert!(end(&[wb]));
+        assert!(gone(&mut b));
+    }
+
+    #[test]
+    fn explorer_cannot_be_ended() {
+        if let Some(taskbar) = crate::taskbar::primary() {
+            assert!(!can_end(taskbar));
+        }
+        assert!(!can_end(HWND::default()));
+    }
+
+    /// Shows a small window for a moment: `cargo test -- --ignored`
+    #[test]
+    #[ignore]
+    fn notices_maximising_and_restoring() {
+        unsafe {
+            let style = WS_OVERLAPPEDWINDOW | WS_VISIBLE;
+            let make = |s| CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("test"), s, 0, 0, 300, 200, None, None, None, None);
+            let (window, listener) = (make(style).unwrap(), make(WS_POPUP).unwrap());
+            let watch = ZoomWatch::new(window, listener, WM_APP).unwrap();
+            assert_eq!(watch.window(), window);
+            let notices = || {
+                let (mut msg, mut n) = (MSG::default(), 0);
+                for _ in 0..40 {
+                    while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                        n += (msg.hwnd == listener && msg.message == WM_APP) as i32;
+                        DispatchMessageW(&msg);
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                n
+            };
+            notices();
+            let _ = SetWindowPos(window, None, 50, 50, 0, 0, SWP_NOSIZE);
+            assert_eq!(notices(), 0, "moving is not maximising");
+            let _ = ShowWindow(window, SW_MAXIMIZE);
+            assert_eq!(notices(), 1);
+            let _ = ShowWindow(window, SW_RESTORE);
+            assert_eq!(notices(), 1);
+            let _ = DestroyWindow(window);
+        }
+    }
 }

@@ -11,6 +11,7 @@ windows-numerics = "0.3"
 version = "0.62"
 features = [
   "Foundation",
+  "Foundation_Collections",
   "Foundation_Numerics",
   "Graphics_DirectX",
   "System",

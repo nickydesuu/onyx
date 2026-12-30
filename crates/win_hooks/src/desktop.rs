@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn new_items_never_overwrite() {
-        let dir = std::env::temp_dir().join(format!("appcustom-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("onyx-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("Nota.txt"), "keep me").unwrap();
         let name = |p: PathBuf| p.file_name().unwrap().to_string_lossy().into_owned();

@@ -1,6 +1,6 @@
 # Diseño técnico: fases 1 y 2
 
-Fecha: 2026-12-30. `appcustom` es un nombre provisional.
+Fecha: 2026-12-30. El proyecto se llamaba appcustom hasta la versión 0.2.0.
 
 Cada afirmación lleva su grado de certeza:
 
@@ -207,3 +207,5 @@ Seelen UI es AGPL y Zebar GPL: se estudian, no se copia su código. ManagedShell
 El configurador consulta la última *release* de GitHub **solo cuando se pulsa el botón**. Descarga los dos programas por HTTPS y no instala nada si su SHA-256 no coincide con el que publica GitHub. El cambio es de todo o nada y, si la barra nueva no arranca, se recupera la anterior.
 
 Esto confía en la cuenta de GitHub que publica: quien la controle puede publicar una actualización. Por eso esa cuenta debe tener verificación en dos pasos. Una firma con clave aparte lo reforzaría y queda pendiente.
+
+**Cambio de nombre:** la 0.1.0 busca `appcustom-daemon.exe` y `appcustom-studio.exe`. Cada versión los publica también con esos nombres; al abrirse así, el configurador crea `onyx.exe` y `onyx-studio.exe`, pasa a usarlos y borra los antiguos. Los eventos internos conservan el nombre viejo por el mismo motivo. No hay que crear otro repositorio llamado `appcustom`, porque rompería la redirección de GitHub.

@@ -1,12 +1,16 @@
 //! One taskbar on one display.
+//!
+//! The window is always as wide as the display. What changes is the shape
+//! drawn in it: a floating pill, or a strip from edge to edge. A window region
+//! lets clicks beside the pill through.
 
 use crate::{
     app::Shared,
     status::{self, Zone},
     win,
 };
-use shell_core::config::{BarRule, Style};
-use shell_ui::{place, push, resize, Align, ContainerVisual, Font, Layer, Rect, Scene};
+use shell_core::config::{BarRule, Pin, Style};
+use shell_ui::{place, push, shape::{Shape, MORPH_MS}, Align, ContainerVisual, Font, Layer, Rect, Scene};
 use win_hooks::{appbar::AppBar, apps::AppWindow, monitors::Monitor};
 use windows::{
     core::Result,
@@ -19,15 +23,23 @@ use windows::{
 pub const TIMER_REVEAL: usize = 1;
 pub const TIMER_HIDE: usize = 2;
 pub const TIMER_HIDDEN: usize = 3;
+pub const TIMER_SHAPED: usize = 4;
 
-const CLOCK_W: f32 = 92.0;
+/// Space between the status icons and the clock.
+const CLOCK_GAP: f32 = 8.0;
+/// Space between the clock and the end of the bar, besides `PAD`.
+const CLOCK_END: f32 = 4.0;
+const TIME: Font = Font { size: 13.5, semibold: true, align: Align::Right };
+const DATE: Font = Font { size: 11.0, semibold: false, align: Align::Right };
 const GAP: f32 = 8.0;
 const PAD: f32 = 8.0;
+/// Between the apps and the status area of a dock.
+const MIDDLE: f32 = 10.0;
 const SENSOR_PX: i32 = 2;
 
 pub enum Click {
     Launcher,
-    Group(Vec<HWND>),
+    App { key: String, windows: Vec<HWND> },
     /// A button of the status area; `x` is its centre in screen pixels.
     Status { zone: Zone, x: i32 },
 }
@@ -46,32 +58,54 @@ struct Item {
     drawn: bool,
 }
 
+/// Where everything goes, in 96-dpi units inside the window.
+#[derive(Clone, Copy, PartialEq, Default)]
+struct Form {
+    x: f32,
+    w: f32,
+    h: f32,
+    radius: f32,
+    apps_x: f32,
+    status_x: f32,
+    /// Top of the row of icons, which keeps the bar's own height.
+    row_y: f32,
+}
+
 pub struct Bar {
     pub hwnd: HWND,
     pub sensor: Option<HWND>,
     pub monitor: Monitor,
     rule: BarRule,
+    /// Reserves space, and tells us when an app goes full screen.
     appbar: Option<AppBar>,
     scene: Option<Scene>,
     panel: ContainerVisual,
     background: ContainerVisual,
+    shape: Option<Shape>,
+    apps: ContainerVisual,
+    icons: ContainerVisual,
     hover_pill: Layer,
-    chrome: Option<(Layer, (f32, f32))>,
+    dots: Option<(Layer, f32)>,
+    status: ContainerVisual,
     status_pill: Layer,
+    status_layer: Option<(Layer, f32)>,
     zones: Vec<Zone>,
-    /// A card hangs from this bar, so it must stay visible.
+    /// A card or menu hangs from this bar, so it must stay visible.
     pub pinned: bool,
     /// The studio is open: stay visible to show every change.
     preview: bool,
-    icons: ContainerVisual,
     items: Vec<Item>,
     hover: Option<Target>,
     pressed: Option<Target>,
     active: HWND,
     shown: bool,
     fullscreen: bool,
-    /// Panel size and position inside the window, 96-dpi units.
-    size: (f32, f32),
+    /// A dock turned into a strip because a window is maximised.
+    stretched: bool,
+    /// Width of the clock, which depends on the date and the language.
+    clock_w: f32,
+    form: Form,
+    /// The window, in screen pixels.
     rect: RECT,
 }
 
@@ -80,26 +114,24 @@ impl Bar {
         let r = monitor.rect;
         let hwnd = win::create_bar(RECT { top: r.bottom - 1, ..r })?;
         let scene = s.gfx.scene(hwnd)?;
-        let panel = s.gfx.container()?;
-        let background = s.gfx.container()?;
-        let icons = s.gfx.container()?;
+        let (panel, background) = (s.gfx.container()?, s.gfx.container()?);
+        let (apps, icons, status) = (s.gfx.container()?, s.gfx.container()?, s.gfx.container()?);
         let cell = Self::cell(&rule);
-        let hover_pill = s.gfx.layer(cell, rule.height - 10.0, monitor.scale)?;
-        s.gfx.draw(&hover_pill, |c| {
-            c.fill(Rect::new(1.0, 0.0, cell - 2.0, rule.height - 10.0), 11.0, (1.0, 1.0, 1.0, 0.10))
-        })?;
-        hover_pill.visual.SetOpacity(0.0)?;
-        let status_pill = s.gfx.layer(status::CELL, rule.height - 14.0, monitor.scale)?;
-        s.gfx.draw(&status_pill, |c| {
-            c.fill(Rect::new(0.0, 0.0, status::CELL, rule.height - 14.0), 9.0, (1.0, 1.0, 1.0, 0.12))
-        })?;
-        status_pill.visual.SetOpacity(0.0)?;
+        let pill = |w: f32, h: f32, radius: f32, alpha: f32| -> Result<Layer> {
+            let l = s.gfx.layer(w, h, monitor.scale)?;
+            s.gfx.draw(&l, |c| c.fill(Rect::new(1.0, 0.0, w - 2.0, h), radius, (1.0, 1.0, 1.0, alpha)))?;
+            l.visual.SetOpacity(0.0)?;
+            Ok(l)
+        };
+        let hover_pill = pill(cell, rule.height - 10.0, 11.0, 0.10)?;
+        let status_pill = pill(status::CELL, rule.height - 14.0, 9.0, 0.12)?;
         push(&scene.root, &panel)?;
         push(&panel, &background)?;
-        push(&panel, &hover_pill.visual)?;
-        push(&panel, &status_pill.visual)?;
-        push(&panel, &icons)?;
-        let appbar = AppBar::new(hwnd, callback);
+        push(&panel, &apps)?;
+        push(&apps, &hover_pill.visual)?;
+        push(&apps, &icons)?;
+        push(&panel, &status)?;
+        push(&status, &status_pill.visual)?;
         let sensor = if rule.auto_hide {
             Some(win::create_sensor(RECT { top: r.bottom - SENSOR_PX, ..r })?)
         } else {
@@ -108,31 +140,39 @@ impl Bar {
         let mut bar = Self {
             hwnd,
             sensor,
-            rule,
-            appbar: Some(appbar),
+            appbar: Some(AppBar::new(hwnd, callback)),
             scene: Some(scene),
             panel,
             background,
+            shape: None,
+            apps,
+            icons,
             hover_pill,
-            chrome: None,
+            dots: None,
+            status,
             status_pill,
+            status_layer: None,
             zones: s.status.zones(),
             pinned: false,
             preview: false,
-            icons,
             items: Vec::new(),
             hover: None,
             pressed: None,
             active: HWND::default(),
             shown: false,
             fullscreen: false,
-            size: (0.0, 0.0),
+            stretched: false,
+            clock_w: 0.0,
+            form: Form::default(),
             rect: r,
+            rule,
             monitor,
         };
         bar.items.push(bar.item(s, String::new())?);
         bar.draw_launcher_button(s)?;
-        bar.layout(s)?;
+        bar.claim_space();
+        bar.build_shape(s)?;
+        bar.layout(s, false)?;
         if let Some(sensor) = bar.sensor {
             place(&bar.panel, 0.0, bar.hidden_offset())?;
             win::show(sensor, true);
@@ -143,15 +183,21 @@ impl Bar {
         Ok(bar)
     }
 
-    pub fn rule(&self) -> &BarRule {
-        &self.rule
+    /// Whether a new rule needs no rebuilding: at most `stretch` differs.
+    pub fn accepts(&self, rule: &BarRule) -> bool {
+        BarRule { stretch: rule.stretch, ..self.rule.clone() } == *rule
     }
 
-    /// The theme changed.
+    /// The next `update` shows it with the usual animation.
+    pub fn set_stretch(&mut self, on: bool) {
+        self.rule.stretch = on;
+    }
+
+    /// The theme or the language changed.
     pub fn repaint(&mut self, s: &Shared) -> Result<()> {
         self.draw_launcher_button(s)?;
-        self.paint_background(s)?;
-        self.paint_chrome(s)
+        self.build_shape(s)?;
+        self.layout(s, false)
     }
 
     pub fn set_preview(&mut self, s: &Shared, on: bool) -> Result<()> {
@@ -167,8 +213,43 @@ impl Bar {
         if self.rule.style == Style::Dock { GAP } else { 0.0 }
     }
 
+    /// Height of the window, which is also the space it reserves.
+    fn strip_h(&self) -> f32 {
+        self.rule.height + self.margin()
+    }
+
+    fn strip_w(&self) -> f32 {
+        (self.monitor.rect.right - self.monitor.rect.left) as f32 / self.monitor.scale
+    }
+
     fn hidden_offset(&self) -> f32 {
-        (self.rule.height + self.margin()) * self.monitor.scale
+        self.strip_h() * self.monitor.scale
+    }
+
+    fn claim_space(&mut self) {
+        let m = self.monitor.rect;
+        let h = (self.strip_h() * self.monitor.scale).round() as i32;
+        self.rect = match (&self.appbar, self.rule.auto_hide) {
+            (Some(bar), false) => {
+                let granted = bar.reserve_bottom(m, h);
+                RECT { top: granted.top, bottom: granted.bottom, ..m }
+            }
+            _ => RECT { top: m.bottom - h, ..m },
+        };
+        win::set_rect(self.hwnd, self.rect);
+    }
+
+    fn build_shape(&mut self, s: &Shared) -> Result<()> {
+        let k = self.monitor.scale;
+        let theme = &s.config.theme;
+        let tint = (0.0, 0.0, 0.0, if theme.glass { theme.tint } else { 1.0 });
+        let shape =
+            s.gfx.shape(self.strip_w() * k, self.strip_h() * k, tint, theme.glass, (1.0, 1.0, 1.0, 0.13), 1.0)?;
+        self.background.Children()?.RemoveAll()?;
+        push(&self.background, &shape.visual)?;
+        self.shape = Some(shape);
+        self.form = Form::default();
+        Ok(())
     }
 
     fn item(&self, s: &Shared, key: String) -> Result<Item> {
@@ -196,8 +277,10 @@ impl Bar {
         Ok(())
     }
 
-    /// Updates buttons to match the open windows, keeping their order stable.
+    /// Updates buttons to match the pinned apps and the open windows, keeping
+    /// their order stable.
     pub fn update(&mut self, s: &Shared, windows: &[AppWindow], active: HWND) -> Result<()> {
+        let pins: &[Pin] = &s.config.pin;
         let mine = windows.iter().filter(|w| self.rule.all_windows || w.monitor == self.monitor.handle);
         let mut groups: Vec<(&str, Vec<HWND>)> = Vec::new();
         for w in mine {
@@ -206,43 +289,65 @@ impl Bar {
                 None => groups.push((w.group(), vec![w.hwnd])),
             }
         }
-        let before: Vec<(String, usize)> = self.items.iter().map(|i| (i.key.clone(), i.windows.len())).collect();
-
-        let mut i = 1;
-        while i < self.items.len() {
-            match groups.iter().position(|g| g.0 == self.items[i].key) {
-                Some(g) => {
-                    self.items[i].windows = groups.swap_remove(g).1;
-                    i += 1;
-                }
-                None => {
-                    let gone = self.items.remove(i);
-                    self.icons.Children()?.Remove(&gone.icon.visual)?;
-                }
+        // Pinned first, then what was already there, then new apps.
+        let mut order: Vec<String> = pins.iter().map(|p| p.key.clone()).collect();
+        let here = self.items.iter().skip(1).map(|i| i.key.as_str());
+        // EnumWindows lists the most recent first, so the oldest is last.
+        let open: Vec<&str> = groups.iter().rev().map(|g| g.0).collect();
+        for key in here.filter(|k| open.contains(k)).chain(open.iter().copied()).collect::<Vec<_>>() {
+            if !order.iter().any(|k| k == key) {
+                order.push(key.to_string());
             }
         }
-        // EnumWindows lists the most recent first; new apps go at the end.
-        groups.sort_by_key(|g| windows.iter().rposition(|w| w.group() == g.0));
-        for (key, hwnds) in groups.into_iter().rev() {
-            let mut item = self.item(s, key.to_string())?;
-            item.windows = hwnds;
+
+        let before: Vec<(String, usize)> = self.items.iter().map(|i| (i.key.clone(), i.windows.len())).collect();
+        let mut old: Vec<Item> = self.items.drain(1..).collect();
+        let mut added = Vec::new();
+        for key in order {
+            let mut item = match old.iter().position(|i| i.key == key) {
+                Some(i) => old.remove(i),
+                None => {
+                    added.push(self.items.len());
+                    self.item(s, key)?
+                }
+            };
+            item.windows = groups.iter().find(|g| g.0 == item.key).map(|g| g.1.clone()).unwrap_or_default();
             self.items.push(item);
+        }
+        for gone in old {
+            self.icons.Children()?.Remove(&gone.icon.visual)?;
         }
         self.draw_icons(s)?;
 
+        let stretch = self.rule.style == Style::Dock
+            && !self.rule.auto_hide
+            && self.rule.stretch
+            && windows.iter().any(|w| w.maximized && w.monitor == self.monitor.handle);
+        let stretched = std::mem::replace(&mut self.stretched, stretch) != stretch;
+
         let after = self.items.iter().map(|i| (i.key.clone(), i.windows.len()));
-        let resized = !after.eq(before);
-        if resized {
+        let changed = !after.eq(before);
+        if changed {
             self.clear_hover(s)?;
         }
-        if resized || self.active != active {
+        // New icons appear in place instead of flying in from the left.
+        for i in added {
+            let (x, y) = self.icon_pos(i);
+            place(&self.items[i].icon.visual, x * self.monitor.scale, y * self.monitor.scale)?;
+        }
+        if changed || stretched || self.active != active {
             self.active = active;
-            self.layout(s)?;
+            self.layout(s, true)?;
         }
         Ok(())
     }
 
     fn clear_hover(&mut self, s: &Shared) -> Result<()> {
+        if let Some(Target::Item(i)) = self.hover {
+            if let Some(item) = self.items.get(i) {
+                s.gfx.spring_scale(&item.icon.visual, 1.0)?;
+            }
+        }
         self.hover = None;
         self.pressed = None;
         s.gfx.fade(&self.hover_pill.visual, 0.0, 80)?;
@@ -253,21 +358,12 @@ impl Bar {
     pub fn update_status(&mut self, s: &Shared) -> Result<()> {
         let zones = s.status.zones();
         if zones == self.zones {
-            return self.paint_chrome(s);
+            return self.paint_status(s);
         }
         let resized = zones.len() != self.zones.len();
         self.zones = zones;
         self.clear_hover(s)?;
-        if resized { self.layout(s) } else { self.paint_chrome(s) }
-    }
-
-    fn status_w(&self) -> f32 {
-        self.zones.len() as f32 * status::CELL
-    }
-
-    fn zone_rect(&self, i: usize) -> Rect {
-        let x = self.size.0 - PAD - CLOCK_W - self.status_w() + i as f32 * status::CELL;
-        Rect::new(x, 0.0, status::CELL, self.rule.height)
+        if resized { self.layout(s, true) } else { self.paint_status(s) }
     }
 
     /// Paints icons that have finished loading since the last call.
@@ -288,140 +384,164 @@ impl Bar {
         Ok(())
     }
 
-    /// Recomputes size and position, and repaints the static parts.
-    pub fn layout(&mut self, s: &Shared) -> Result<()> {
-        let k = self.monitor.scale;
-        let m = self.monitor.rect;
-        let px = |v: f32| (v * k).round() as i32;
-        let cell = Self::cell(&self.rule);
-        let h = self.rule.height;
-        let gap = if self.rule.style == Style::Dock { 10.0 } else { 0.0 };
-        let content = PAD * 2.0 + self.items.len() as f32 * cell + gap + self.status_w() + CLOCK_W;
-        let screen_w = (m.right - m.left) as f32 / k;
+    /// A new minute. The date is wider on some days than on others.
+    pub fn tick(&mut self, s: &Shared) -> Result<()> {
+        if clock_width(s) == self.clock_w { self.paint_status(s) } else { self.layout(s, true) }
+    }
 
-        let (rect, w) = match self.rule.style {
-            Style::Dock => {
-                let w = content.min(screen_w - GAP * 2.0);
-                let left = m.left + ((m.right - m.left) - px(w)) / 2;
-                let top = m.bottom - px(h + GAP);
-                (RECT { left, top, right: left + px(w), bottom: m.bottom }, w)
-            }
-            Style::Edge => (RECT { top: m.bottom - px(h), ..m }, screen_w),
-        };
-        let rect = match (&self.appbar, self.rule.auto_hide) {
-            (Some(bar), false) => {
-                let granted = bar.reserve_bottom(m, rect.bottom - rect.top);
-                RECT { top: granted.top, bottom: granted.bottom, ..rect }
-            }
-            _ => rect,
-        };
-        if rect != self.rect {
-            win::set_rect(self.hwnd, rect);
-            self.rect = rect;
+    fn apps_w(&self) -> f32 {
+        self.items.len() as f32 * Self::cell(&self.rule)
+    }
+
+    fn zones_w(&self) -> f32 {
+        self.zones.len() as f32 * status::CELL
+    }
+
+    fn target_form(&self, s: &Shared) -> Form {
+        let (sw, sh, h) = (self.strip_w(), self.strip_h(), self.rule.height);
+        let status_w = self.zones_w() + self.clock_w;
+        if self.rule.style == Style::Edge || self.stretched {
+            return Form {
+                x: 0.0,
+                w: sw,
+                h: sh,
+                radius: 0.0,
+                apps_x: ((sw - self.apps_w()) / 2.0).max(PAD),
+                status_x: sw - PAD - status_w,
+                row_y: (sh - h) / 2.0,
+            };
         }
+        let w = (PAD * 2.0 + self.apps_w() + MIDDLE + status_w).min(sw - GAP * 2.0);
+        let x = ((sw - w) / 2.0).round();
+        Form {
+            x,
+            w,
+            h,
+            radius: s.config.theme.radius.min(h / 2.0),
+            apps_x: x + PAD,
+            status_x: x + w - PAD - status_w,
+            row_y: 0.0,
+        }
+    }
 
-        if self.size != (w, h) {
-            self.size = (w, h);
-            self.paint_background(s)?;
+    /// Places everything, with one shared motion if `animate`.
+    fn layout(&mut self, s: &Shared, animate: bool) -> Result<()> {
+        let k = self.monitor.scale;
+        self.clock_w = clock_width(s);
+        let to = self.target_form(s);
+        let from = std::mem::replace(&mut self.form, to);
+        if from != to {
+            // Leaving the strip, the side borders must come back into view;
+            // while it is a strip they sit just outside.
+            let edge = to.radius == 0.0;
+            let (out, below) = if edge { (2.0, 4.0) } else { (0.0, 0.0) };
+            let r = Rect::new(to.x * k - out, 0.0, to.w * k + out * 2.0, to.h * k + below);
+            let animate = animate && from != Form::default();
+            if let Some(shape) = &self.shape {
+                s.gfx.morph(shape, r, to.radius * k, animate)?;
+            }
+            s.gfx.glide(&self.apps, to.apps_x * k, to.row_y * k, animate)?;
+            s.gfx.glide(&self.status, to.status_x * k, to.row_y * k, animate)?;
+            // Both shapes stay clickable until the motion ends.
+            let left = if animate { from.x.min(to.x) } else { to.x };
+            let right = if animate { (from.x + from.w).max(to.x + to.w) } else { to.x + to.w };
+            self.set_region(left, right);
+            if animate {
+                unsafe { SetTimer(Some(self.hwnd), TIMER_SHAPED, s.gfx.after(MORPH_MS as u32 + 60), None) };
+            }
         }
         for (i, item) in self.items.iter().enumerate() {
             let (x, y) = self.icon_pos(i);
             place(&item.icon.visual, x * k, y * k)?;
         }
-        self.paint_chrome(s)
+        self.paint_dots(s)?;
+        self.paint_status(s)
     }
 
-    /// The launcher sits at the left edge of the group; the group is centred.
-    fn first_x(&self) -> f32 {
-        match self.rule.style {
-            Style::Dock => PAD,
-            Style::Edge => ((self.size.0 - self.items.len() as f32 * Self::cell(&self.rule)) / 2.0).max(PAD),
-        }
-    }
-
-    fn icon_pos(&self, i: usize) -> (f32, f32) {
-        let n = self.rule.icon_size;
-        (self.first_x() + i as f32 * Self::cell(&self.rule) + 8.0, (self.rule.height - n) / 2.0 - 1.5)
-    }
-
-    fn paint_background(&self, s: &Shared) -> Result<()> {
+    fn set_region(&self, left: f32, right: f32) {
         let k = self.monitor.scale;
-        let (w, h) = (self.size.0 * k, self.size.1 * k);
-        let theme = &s.config.theme;
-        self.background.Children()?.RemoveAll()?;
-        let mut sheets = Vec::new();
-        if theme.glass {
-            sheets.push(s.gfx.glass()?);
-        }
-        sheets.push(s.gfx.solid((0.0, 0.0, 0.0, if theme.glass { theme.tint } else { 1.0 }))?);
-        for sheet in &sheets {
-            resize(sheet, w, h)?;
-            push(&self.background, sheet)?;
-        }
-        if self.rule.style == Style::Dock {
-            s.gfx.round_clip(&self.background, w, h, self.radius(s) * k)?;
-        }
-        Ok(())
+        let whole = left <= 0.0 && right >= self.strip_w();
+        let r = RECT {
+            left: (left * k).floor() as i32,
+            top: 0,
+            right: (right * k).ceil() as i32,
+            bottom: self.rect.bottom - self.rect.top,
+        };
+        win::set_region(self.hwnd, (!whole).then_some(r));
     }
 
-    fn radius(&self, s: &Shared) -> f32 {
-        s.config.theme.radius.min(self.rule.height / 2.0)
+    /// Relative to the group of apps.
+    fn icon_pos(&self, i: usize) -> (f32, f32) {
+        (i as f32 * Self::cell(&self.rule) + 8.0, (self.rule.height - self.rule.icon_size) / 2.0 - 1.5)
     }
 
-    /// Border, running-app dots and clock.
-    pub fn paint_chrome(&mut self, s: &Shared) -> Result<()> {
-        let (w, h) = self.size;
-        // Tray icons can change several times per second: reuse the surface.
-        if self.chrome.as_ref().is_none_or(|c| c.1 != (w, h)) {
-            if let Some((old, _)) = self.chrome.take() {
-                self.panel.Children()?.Remove(&old.visual)?;
+    /// Marks under the apps that are open.
+    fn paint_dots(&mut self, s: &Shared) -> Result<()> {
+        let (w, h) = (self.apps_w(), self.rule.height);
+        if self.dots.as_ref().is_none_or(|d| d.1 != w) {
+            if let Some((old, _)) = self.dots.take() {
+                self.apps.Children()?.Remove(&old.visual)?;
             }
-            let layer = s.gfx.layer(w, h, self.monitor.scale)?;
-            push(&self.panel, &layer.visual)?;
-            self.chrome = Some((layer, (w, h)));
+            let layer = s.gfx.layer(w, 4.0, self.monitor.scale)?;
+            place(&layer.visual, 0.0, (h - 7.0) * self.monitor.scale)?;
+            push(&self.apps, &layer.visual)?;
+            self.dots = Some((layer, w));
         }
-        let Some((layer, _)) = &self.chrome else { return Ok(()) };
-        let radius = self.radius(s);
-        let accent = s.accent();
+        let Some((layer, _)) = &self.dots else { return Ok(()) };
         s.gfx.draw(layer, |c| {
-            let line = (1.0, 1.0, 1.0, 0.13);
-            match self.rule.style {
-                Style::Dock => c.stroke(Rect::new(0.0, 0.0, w, h), radius, line)?,
-                Style::Edge => c.fill(Rect::new(0.0, 0.0, w, 1.0), 0.0, (1.0, 1.0, 1.0, 0.09))?,
-            }
-            for (i, item) in self.items.iter().enumerate().skip(1) {
-                let (x, _) = self.icon_pos(i);
-                let mid = x + self.rule.icon_size / 2.0;
+            for (i, item) in self.items.iter().enumerate().filter(|(_, i)| !i.windows.is_empty()) {
+                let mid = self.icon_pos(i).0 + self.rule.icon_size / 2.0;
                 let (len, color) = if item.windows.contains(&self.active) {
-                    (14.0, accent)
+                    (14.0, s.accent())
                 } else if item.windows.len() > 1 {
                     (8.0, (1.0, 1.0, 1.0, 0.55))
                 } else {
                     (4.0, (1.0, 1.0, 1.0, 0.55))
                 };
-                c.fill(Rect::new(mid - len / 2.0, h - 6.5, len, 3.0), 1.5, color)?;
+                c.fill(Rect::new(mid - len / 2.0, 0.5, len, 3.0), 1.5, color)?;
             }
+            Ok(())
+        })
+    }
+
+    /// Status icons and clock. Tray icons can change several times per second,
+    /// so the surface is reused.
+    fn paint_status(&mut self, s: &Shared) -> Result<()> {
+        let (w, h) = (self.zones_w() + self.clock_w, self.rule.height);
+        if self.status_layer.as_ref().is_none_or(|l| l.1 != w) {
+            if let Some((old, _)) = self.status_layer.take() {
+                self.status.Children()?.Remove(&old.visual)?;
+            }
+            let layer = s.gfx.layer(w, h, self.monitor.scale)?;
+            push(&self.status, &layer.visual)?;
+            self.status_layer = Some((layer, w));
+        }
+        let Some((layer, _)) = &self.status_layer else { return Ok(()) };
+        s.gfx.draw(layer, |c| {
             for (i, zone) in self.zones.iter().enumerate() {
-                s.status.paint(c, *zone, self.zone_rect(i))?;
+                s.status.paint(c, *zone, Rect::new(i as f32 * status::CELL, 0.0, status::CELL, h))?;
             }
             let (time, date, _) = win::clock();
-            let x = w - CLOCK_W - PAD;
+            let (x, wide) = (self.zones_w(), self.clock_w - CLOCK_END);
             let top = h / 2.0 - 17.0;
-            let font = |size, semibold| Font { size, semibold, align: Align::Right };
-            c.text(&time, Rect::new(x, top, CLOCK_W - 4.0, 18.0), font(13.5, true), (1.0, 1.0, 1.0, 0.95))?;
-            c.text(&date, Rect::new(x, top + 17.0, CLOCK_W - 4.0, 15.0), font(11.0, false), (1.0, 1.0, 1.0, 0.58))
-        })?;
-        Ok(())
+            c.text(&time, Rect::new(x, top, wide, 18.0), TIME, (1.0, 1.0, 1.0, 0.95))?;
+            c.text(&date, Rect::new(x, top + 17.0, wide, 15.0), DATE, (1.0, 1.0, 1.0, 0.58))
+        })
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Target> {
         let k = self.monitor.scale;
-        let (x, y) = (x as f32 / k, y as f32 / k);
-        if let Some(i) = (0..self.zones.len()).find(|i| self.zone_rect(*i).contains(x, y)) {
-            return Some(Target::Status(i));
+        let (x, y) = (x as f32 / k, y as f32 / k - self.form.row_y);
+        if y >= self.rule.height {
+            return None;
         }
-        let i = ((x - self.first_x()) / Self::cell(&self.rule)).floor();
-        (i >= 0.0 && (i as usize) < self.items.len() && y < self.rule.height).then_some(Target::Item(i as usize))
+        let index = |from: f32, cell: f32, n: usize| {
+            let i = ((x - from) / cell).floor();
+            (i >= 0.0 && (i as usize) < n).then_some(i as usize)
+        };
+        index(self.form.status_x, status::CELL, self.zones.len())
+            .map(Target::Status)
+            .or_else(|| index(self.form.apps_x, Self::cell(&self.rule), self.items.len()).map(Target::Item))
     }
 
     /// Mouse moved over the bar (client pixels), or left it.
@@ -430,10 +550,7 @@ impl Bar {
         if hover == self.hover {
             return Ok(());
         }
-        let k = self.monitor.scale;
-        let before = self.hover;
-        self.hover = hover;
-
+        let before = std::mem::replace(&mut self.hover, hover);
         if let Some(Target::Item(i)) = before {
             if let Some(old) = self.items.get(i) {
                 s.gfx.spring_scale(&old.icon.visual, 1.0)?;
@@ -442,23 +559,22 @@ impl Bar {
         match hover {
             Some(Target::Item(i)) => {
                 s.gfx.spring_scale(&self.items[i].icon.visual, 1.14)?;
-                let x = (self.first_x() + i as f32 * Self::cell(&self.rule)) * k;
                 let sliding = matches!(before, Some(Target::Item(_)));
-                self.slide(s, &self.hover_pill, x, 5.0 * k, sliding)?;
+                self.slide(s, &self.hover_pill, i as f32 * Self::cell(&self.rule), 5.0, sliding)?;
             }
             _ => s.gfx.fade(&self.hover_pill.visual, 0.0, 140)?,
         }
         match hover {
             Some(Target::Status(i)) => {
                 let sliding = matches!(before, Some(Target::Status(_)));
-                self.slide(s, &self.status_pill, self.zone_rect(i).x * k, 7.0 * k, sliding)?;
+                self.slide(s, &self.status_pill, i as f32 * status::CELL, 7.0, sliding)
             }
-            _ => s.gfx.fade(&self.status_pill.visual, 0.0, 140)?,
+            _ => s.gfx.fade(&self.status_pill.visual, 0.0, 140),
         }
-        Ok(())
     }
 
     fn slide(&self, s: &Shared, pill: &Layer, x: f32, y: f32, sliding: bool) -> Result<()> {
+        let (x, y) = (x * self.monitor.scale, y * self.monitor.scale);
         if sliding {
             s.gfx.spring_offset(&pill.visual, x, y)?;
         } else {
@@ -475,13 +591,16 @@ impl Bar {
         let target = self.pressed.take().filter(|p| self.hit(x, y) == Some(*p))?;
         Some(match target {
             Target::Item(0) => Click::Launcher,
-            Target::Item(i) => Click::Group(self.items[i].windows.clone()),
+            Target::Item(i) => Click::App { key: self.items[i].key.clone(), windows: self.items[i].windows.clone() },
             Target::Status(i) => {
-                let r = self.zone_rect(i);
-                let x = self.rect.left + ((r.x + r.w / 2.0) * self.monitor.scale) as i32;
-                Click::Status { zone: self.zones[i], x }
+                let x = self.form.status_x + (i as f32 + 0.5) * status::CELL;
+                Click::Status { zone: self.zones[i], x: self.to_screen(x) }
             }
         })
+    }
+
+    fn to_screen(&self, x: f32) -> i32 {
+        self.rect.left + (x * self.monitor.scale) as i32
     }
 
     pub fn zone_at(&self, x: i32, y: i32) -> Option<Zone> {
@@ -491,10 +610,22 @@ impl Bar {
         }
     }
 
+    /// App under the pointer: key, windows and centre in screen pixels.
+    pub fn app_at(&self, x: i32, y: i32) -> Option<(String, Vec<HWND>, i32)> {
+        match self.hit(x, y)? {
+            Target::Item(i) if i > 0 => {
+                let centre = self.form.apps_x + (i as f32 + 0.5) * Self::cell(&self.rule);
+                Some((self.items[i].key.clone(), self.items[i].windows.clone(), self.to_screen(centre)))
+            }
+            _ => None,
+        }
+    }
+
     /// Top edge of the visible bar, in screen pixels.
     pub fn top(&self) -> i32 {
         self.rect.top
     }
+
     // Auto-hide ------------------------------------------------------------
 
     pub fn sensor_touched(&self) {
@@ -523,6 +654,10 @@ impl Bar {
                     win::show(self.hwnd, false);
                 }
             }
+            TIMER_SHAPED => {
+                self.stop_timer(id);
+                self.set_region(self.form.x, self.form.x + self.form.w);
+            }
             _ => {}
         }
         Ok(())
@@ -548,7 +683,15 @@ impl Bar {
     }
 
     fn in_use(&self, p: POINT) -> bool {
-        self.pinned || self.preview || win::inside(&self.rect, p) || self.sensor_rect().is_some_and(|r| win::inside(&r, p))
+        let shape = RECT {
+            left: self.to_screen(self.form.x),
+            right: self.to_screen(self.form.x + self.form.w),
+            ..self.rect
+        };
+        self.pinned
+            || self.preview
+            || win::inside(&shape, p)
+            || self.sensor_rect().is_some_and(|r| win::inside(&r, p))
     }
 
     fn stop_timer(&self, id: usize) {
@@ -566,6 +709,13 @@ impl Bar {
         }
         win::set_topmost(self.hwnd, !on);
     }
+}
+
+/// Uses a fixed time, so the bar does not change size every minute.
+fn clock_width(s: &Shared) -> f32 {
+    let (_, date, _) = win::clock();
+    let text = s.gfx.text_width("00:00", TIME).max(s.gfx.text_width(&date, DATE));
+    text.ceil() + 1.0 + CLOCK_GAP + CLOCK_END
 }
 
 impl Drop for Bar {

@@ -1,17 +1,19 @@
 //! Window creation helpers and small Win32 utilities.
 
+use shell_core::lang;
+pub use shell_core::lang::tr;
 use windows::{
-    core::{w, Result, PCWSTR},
+    core::{w, Result, HSTRING, PCWSTR},
     Win32::{
         Foundation::{COLORREF, HWND, POINT, RECT},
         Globalization::{GetDateFormatEx, GetUserDefaultUILanguage, ENUM_DATE_FORMATS_FLAGS},
-        Graphics::Gdi::{GetStockObject, BLACK_BRUSH, HBRUSH},
+        Graphics::Gdi::{CreateRectRgn, GetStockObject, SetWindowRgn, BLACK_BRUSH, HBRUSH},
         System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime},
         UI::WindowsAndMessaging::*,
     },
 };
 
-const CLASS: PCWSTR = w!("appcustom.window");
+const CLASS: PCWSTR = w!("onyx.window");
 
 pub fn register(proc: WNDPROC) -> Result<()> {
     unsafe {
@@ -43,13 +45,13 @@ pub fn create(title: PCWSTR, ex: WINDOW_EX_STYLE, r: RECT) -> Result<HWND> {
 /// Composition-only window that never takes focus.
 pub fn create_bar(r: RECT) -> Result<HWND> {
     let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-    create(w!("appcustom bar"), ex, r)
+    create(w!("Onyx bar"), ex, r)
 }
 
 /// Almost invisible strip that notices the mouse at the screen edge.
 pub fn create_sensor(r: RECT) -> Result<HWND> {
     let ex = WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE;
-    let h = create(w!("appcustom edge"), ex, r)?;
+    let h = create(w!("Onyx edge"), ex, r)?;
     unsafe { SetLayeredWindowAttributes(h, COLORREF(0), 1, LWA_ALPHA)? };
     Ok(h)
 }
@@ -83,8 +85,10 @@ pub fn clock() -> (String, String, u32) {
     unsafe {
         let t = GetLocalTime();
         let mut buf = [0u16; 64];
+        let locale = lang::locale().map(HSTRING::from);
+        let locale = locale.as_ref().map_or(PCWSTR::null(), |l| PCWSTR(l.as_ptr()));
         let n = GetDateFormatEx(
-            PCWSTR::null(), ENUM_DATE_FORMATS_FLAGS(0), Some(&t), w!("ddd d MMM"), Some(&mut buf), PCWSTR::null(),
+            locale, ENUM_DATE_FORMATS_FLAGS(0), Some(&t), w!("ddd d MMM"), Some(&mut buf), PCWSTR::null(),
         );
         let date = String::from_utf16_lossy(&buf[..(n - 1).max(0) as usize]);
         let left = 60_000 - (t.wSecond as u32 * 1000 + t.wMilliseconds as u32).min(59_999);
@@ -92,11 +96,16 @@ pub fn clock() -> (String, String, u32) {
     }
 }
 
-pub fn spanish() -> bool {
+/// Whether Windows itself is in Spanish.
+pub fn system_spanish() -> bool {
     unsafe { GetUserDefaultUILanguage() & 0x3FF == 0x0A }
 }
 
-/// Picks the text for the display language.
-pub fn tr(es: &'static str, en: &'static str) -> &'static str {
-    if spanish() { es } else { en }
+/// Limits where a window is drawn and clicked; `None` is all of it.
+pub fn set_region(hwnd: HWND, r: Option<RECT>) {
+    unsafe {
+        // Windows owns the region afterwards.
+        let region = r.map(|r| CreateRectRgn(r.left, r.top, r.right, r.bottom));
+        SetWindowRgn(hwnd, region, true);
+    }
 }

@@ -104,7 +104,7 @@ pub struct Launcher {
 impl Launcher {
     pub fn new(s: &Shared) -> Result<Self> {
         let ex = WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW | WS_EX_TOPMOST;
-        let hwnd = win::create(w!("appcustom launcher"), ex, RECT { left: 0, top: 0, right: 1, bottom: 1 })?;
+        let hwnd = win::create(w!("Onyx launcher"), ex, RECT { left: 0, top: 0, right: 1, bottom: 1 })?;
         let scene = s.gfx.scene(hwnd)?;
         let (panel, background, selection) = (s.gfx.container()?, s.gfx.container()?, s.gfx.container()?);
         push(&scene.root, &panel)?;
@@ -162,6 +162,23 @@ impl Launcher {
     /// The theme changed: repaint everything next time it opens.
     pub fn invalidate(&mut self) {
         self.scale = 0.0;
+    }
+
+    /// Name and shell path of an app on the bar. Programs without an entry in
+    /// the Start menu are opened by their file.
+    pub fn describe(&self, app_id: Option<&str>, exe: &str) -> (String, String) {
+        let file = exe.rsplit('\\').next().unwrap_or(exe);
+        let known = app_id.and_then(|id| self.apps.iter().find(|a| a.id.eq_ignore_ascii_case(id)));
+        let listed = || {
+            let tail = format!("\\{}", file.to_lowercase());
+            self.apps.iter().find(|a| a.id.to_lowercase().ends_with(&tail))
+        };
+        let stem = file.rsplit_once('.').map_or(file, |f| f.0);
+        let mut plain = stem.chars();
+        let plain = plain.next().map(|c| c.to_uppercase().chain(plain).collect()).unwrap_or_default();
+        let name = known.or_else(listed).map_or(plain, |a| a.name.clone());
+        let target = known.map_or(exe.to_string(), |a| format!("{APPS_FOLDER}{}", a.id));
+        (name, target)
     }
 
     pub fn hide(&mut self, s: &Shared) -> Result<()> {

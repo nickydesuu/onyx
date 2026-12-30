@@ -1,7 +1,7 @@
 //! Right-click menu for the desktop, with one level of submenus.
 
 use crate::{app::Shared, status::glyph, win, win::tr};
-use shell_core::config::MenuCommand;
+use shell_core::config::{MenuCommand, Pin};
 use shell_ui::{place, push, resize, set_scale, Align, ContainerVisual, Font, Layer, Rect, Scene};
 use win_hooks::{apps, desktop, monitors};
 use windows::{
@@ -40,6 +40,22 @@ pub enum Action {
     Studio,
     Run(MenuCommand),
     NativeMenu,
+    // On the bar
+    Focus(HWND),
+    Launch(String),
+    Close(Vec<HWND>),
+    End(Vec<HWND>),
+    Pin(Pin),
+    Unpin(String),
+    TaskManager,
+    RestoreWindows,
+}
+
+/// An app of the bar, as its menu needs it.
+pub struct AppInfo {
+    pub pin: Pin,
+    pub pinned: bool,
+    pub windows: Vec<HWND>,
 }
 
 enum Kind {
@@ -235,9 +251,9 @@ pub struct Menu {
 impl Menu {
     pub fn new(s: &Shared) -> Result<Self> {
         Ok(Self {
-            main: Panel::new(s, w!("appcustom menu"), WINDOW_EX_STYLE(0))?,
+            main: Panel::new(s, w!("Onyx menu"), WINDOW_EX_STYLE(0))?,
             // Never takes the focus, which would close the main panel.
-            child: Panel::new(s, w!("appcustom submenu"), WS_EX_NOACTIVATE)?,
+            child: Panel::new(s, w!("Onyx submenu"), WS_EX_NOACTIVATE)?,
             items: Vec::new(),
             expanded: None,
             in_child: false,
@@ -256,20 +272,41 @@ impl Menu {
         h == self.main.hwnd || h == self.child.hwnd
     }
 
-    pub fn show(&mut self, s: &Shared, at: POINT) -> Result<()> {
+    /// Menu of the desktop background.
+    pub fn show_desktop(&mut self, s: &Shared, at: POINT) -> Result<()> {
+        match monitors::at(at) {
+            Some(m) => self.show(s, at, entries(s, &m), None),
+            None => Ok(()),
+        }
+    }
+
+    /// Menu of an app of the bar, or of the bar itself.
+    pub fn show_bar(&mut self, s: &Shared, x: i32, bar_top: i32, app: Option<AppInfo>) -> Result<()> {
+        let items = app.map_or_else(bar_entries, app_entries);
+        self.show(s, POINT { x, y: bar_top }, items, Some(bar_top))
+    }
+
+    /// Opens at the pointer, or centred above `above`.
+    fn show(&mut self, s: &Shared, at: POINT, items: Vec<Entry>, above: Option<i32>) -> Result<()> {
         let Some(m) = monitors::at(at) else { return Ok(()) };
         self.at = at;
         self.monitor = m.rect;
         self.scale = m.scale;
         self.expanded = None;
         self.in_child = false;
-        self.items = entries(s, &m);
+        self.items = items;
         self.child.hide(s)?;
         let size = Panel::measure(s, &self.items);
         let (w, h) = ((size.0 * m.scale) as i32, (size.1 * m.scale) as i32);
         // Opens towards the side with room, like every Windows menu.
-        let left = if at.x + w > m.rect.right { at.x - w } else { at.x };
-        let top = if at.y + h > m.rect.bottom { at.y - h } else { at.y };
+        let gap = (8.0 * m.scale) as i32;
+        let (left, top) = match above {
+            Some(y) => ((at.x - w / 2).min(m.rect.right - w - gap).max(m.rect.left + gap), y - gap - h),
+            None => (
+                if at.x + w > m.rect.right { at.x - w } else { at.x },
+                if at.y + h > m.rect.bottom { at.y - h } else { at.y },
+            ),
+        };
         self.main.show(s, &self.items, size, left.max(m.rect.left), top.max(m.rect.top), m.scale)?;
         self.open = true;
         apps::activate(self.main.hwnd);
@@ -412,6 +449,51 @@ fn step(items: &[Entry], from: Option<usize>, down: bool) -> Option<usize> {
     (1..=n).map(|d| if down { (start + d) % n } else { (start + n - d) % n }).find(|i| items[*i].enabled)
 }
 
+fn app_entries(app: AppInfo) -> Vec<Entry> {
+    const SHOWN: usize = 8;
+    let AppInfo { pin, pinned, windows } = app;
+    let mut list = Vec::new();
+    // With several windows, choose which one to bring up.
+    if windows.len() > 1 {
+        for h in windows.iter().take(SHOWN) {
+            let mut title: String = apps::title(*h).chars().take(48).collect();
+            if title.is_empty() {
+                title = pin.name.clone();
+            }
+            list.push(Entry::new('\u{E737}', title, Action::Focus(*h)));
+        }
+        list.push(Entry::line());
+    }
+    let open = if windows.is_empty() { tr("Abrir", "Open") } else { tr("Nueva ventana", "New window") };
+    list.push(Entry::new('\u{E8A7}', format!("{open} · {}", pin.name), Action::Launch(pin.target.clone())));
+    list.push(if pinned {
+        Entry::new('\u{E77A}', tr("Desanclar de la barra", "Unpin from the bar"), Action::Unpin(pin.key))
+    } else {
+        Entry::new('\u{E718}', tr("Anclar a la barra", "Pin to the bar"), Action::Pin(pin))
+    });
+    if !windows.is_empty() {
+        let close = match windows.len() {
+            1 => tr("Cerrar ventana", "Close window"),
+            _ => tr("Cerrar todas las ventanas", "Close all windows"),
+        };
+        let can_end = windows.iter().any(|h| apps::can_end(*h));
+        list.push(Entry::line());
+        list.push(Entry::new('\u{E711}', close, Action::Close(windows.clone())));
+        let end = Entry::new('\u{E74D}', tr("Finalizar tarea", "End task"), Action::End(windows));
+        list.push(end.enabled(can_end));
+    }
+    list
+}
+
+fn bar_entries() -> Vec<Entry> {
+    vec![
+        Entry::new('\u{E713}', tr("Configurar la barra", "Customize the bar"), Action::Studio),
+        Entry::new('\u{E9D9}', tr("Administrador de tareas", "Task Manager"), Action::TaskManager),
+        Entry::line(),
+        Entry::new('\u{E7A7}', tr("Restaurar Windows", "Restore Windows"), Action::RestoreWindows),
+    ]
+}
+
 fn entries(s: &Shared, m: &monitors::Monitor) -> Vec<Entry> {
     let rule = s.config.rule(&m.device_path, m.primary);
     let mut list = vec![
@@ -471,5 +553,24 @@ mod tests {
         assert_eq!(step(&list, None, false), Some(3));
         assert_eq!(step(&[], None, true), None);
         assert_eq!(step(&[e(false)], None, true), None);
+    }
+
+    fn actions(app: AppInfo) -> Vec<Action> {
+        let list = app_entries(app).into_iter().filter(|e| e.enabled);
+        list.filter_map(|e| if let Kind::Do(a) = e.kind { Some(a) } else { None }).collect()
+    }
+
+    #[test]
+    fn app_menu_offers_what_makes_sense() {
+        let pin = Pin { name: "A".into(), key: "k".into(), target: "t".into() };
+        let info = |pinned, windows: &[HWND]| AppInfo { pin: pin.clone(), pinned, windows: windows.to_vec() };
+        let launch = Action::Launch("t".into());
+        assert_eq!(actions(info(true, &[])), [launch.clone(), Action::Unpin("k".into())]);
+        // This window does not exist, so there is no task to end.
+        let w = HWND(std::ptr::dangling_mut());
+        assert_eq!(actions(info(false, &[w])), [launch.clone(), Action::Pin(pin.clone()), Action::Close(vec![w])]);
+        let two = actions(info(false, &[w, w]));
+        assert_eq!(two[..3], [Action::Focus(w), Action::Focus(w), launch]);
+        assert_eq!(two.last(), Some(&Action::Close(vec![w, w])));
     }
 }

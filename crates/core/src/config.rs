@@ -1,11 +1,12 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
-use crate::files::write_atomic;
+use crate::{files::write_atomic, lang::Language};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
+    pub language: Language,
     /// Applies to the primary display unless a `[[monitor]]` rule matches it.
     pub primary: BarRule,
     /// Applies to every other display unless a `[[monitor]]` rule matches it.
@@ -14,9 +15,21 @@ pub struct Config {
     pub launcher: Launcher,
     pub motion: Motion,
     pub menu: Menu,
+    /// Apps that stay on the bar when they are closed.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pin: Vec<Pin>,
     /// Per-display overrides.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub monitor: Vec<MonitorRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pin {
+    pub name: String,
+    /// Matches the windows of the app: its application id or its program.
+    pub key: String,
+    /// What to open.
+    pub target: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43,6 +56,8 @@ pub struct BarRule {
     pub enabled: bool,
     pub style: Style,
     pub auto_hide: bool,
+    /// A dock that is always visible becomes a strip under maximised windows.
+    pub stretch: bool,
     /// Bar thickness, in 96-dpi units.
     pub height: f32,
     pub icon_size: f32,
@@ -58,6 +73,7 @@ impl Default for BarRule {
             enabled: true,
             style: Style::Dock,
             auto_hide: true,
+            stretch: true,
             height: 56.0,
             icon_size: 32.0,
             all_windows: true,
@@ -168,6 +184,8 @@ impl Speed {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            language: Language::default(),
+            pin: Vec::new(),
             primary: BarRule::default(),
             secondary: BarRule {
                 style: Style::Edge,
@@ -221,6 +239,9 @@ impl Config {
         // An empty `key = []` would clash with a `[[key]]` block added by hand.
         if self.monitor.is_empty() {
             doc.remove("monitor");
+        }
+        if self.pin.is_empty() {
+            doc.remove("pin");
         }
         if self.menu.command.is_empty() {
             if let Some(menu) = doc.get_mut("menu").and_then(|m| m.as_table_like_mut()) {
@@ -399,6 +420,24 @@ mod tests {
             let c = Config::parse(&edited).unwrap();
             assert_eq!((c.menu.command.len(), c.monitor.len()), (1, 1));
         }
+    }
+
+    #[test]
+    fn pins_and_language() {
+        let mut c = Config::default();
+        let pin = |k: &str| Pin { name: k.into(), key: format!(r"C:\{k}.exe"), target: format!(r"C:\{k}.exe") };
+        c.pin = vec![pin("a"), pin("b")];
+        c.language = Language::En;
+        let text = c.write_into("[theme]\nglass = false # mine\n").unwrap();
+        assert!(text.contains("# mine"));
+        c.theme.glass = true;
+        let text = c.write_into(&text).unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), c);
+        c.pin.remove(0);
+        let text = c.write_into(&text).unwrap();
+        assert_eq!(Config::parse(&text).unwrap().pin, [pin("b")]);
+        c.pin.clear();
+        assert_eq!(Config::parse(&c.write_into(&text).unwrap()).unwrap(), c);
     }
 
     #[test]

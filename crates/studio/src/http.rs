@@ -35,7 +35,7 @@ pub fn get(url: &str, limit: usize, progress: impl Fn(f32)) -> Result<Vec<u8>, E
     let net = |_| Error::Network;
     unsafe {
         let session = Handle::new(WinHttpOpen(
-            w!("appcustom-updater"),
+            w!("onyx-updater"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
             PCWSTR::null(),
             PCWSTR::null(),

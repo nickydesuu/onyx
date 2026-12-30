@@ -14,7 +14,7 @@ export struct Preset {
 }
 
 export global Cfg {
-    in property <bool> es: true;
+    in-out property <bool> es: true;
 
     // Theme
     in-out property <bool> glass: true;
@@ -30,12 +30,15 @@ export global Cfg {
     in-out property <bool> enabled: true;
     in-out property <bool> dock: true;
     in-out property <bool> auto-hide: true;
+    in-out property <bool> stretch: true;
     in-out property <float> height: 56;
     in-out property <float> icon: 32;
     in-out property <bool> all-windows: true;
     in-out property <float> reveal: 60;
     in-out property <float> hide: 450;
 
+    // 0 same as Windows, 1 Spanish, 2 English
+    in-out property <int> language: 0;
     in-out property <int> speed: 1;
     in-out property <bool> win-key: true;
     in-out property <bool> menu: true;
@@ -230,7 +233,8 @@ export component Slider inherits Rectangle {
 
 export component Segmented inherits Rectangle {
     in property <[string]> options;
-    in-out property <int> current;
+    // Owned by whoever uses it: change it from `picked`.
+    in property <int> current;
     in property <length> cell: 92px;
     callback picked(int);
     width: root.options.length * root.cell + 6px;
@@ -260,7 +264,6 @@ export component Segmented inherits Rectangle {
         TouchArea {
             mouse-cursor: pointer;
             clicked => {
-                root.current = i;
                 root.picked(i);
             }
         }
@@ -307,7 +310,7 @@ export component Preview inherits Rectangle {
     property <length> bar-h: root.bar * 1px;
     property <length> icon-h: root.icon * 1px;
     property <length> cell: root.icon-h + 16px;
-    property <length> wanted: 16px + root.cell * 5 + 10px + 56px + 92px;
+    property <length> wanted: 16px + root.cell * 5 + 10px + 56px + 62px;
     height: 210px;
     border-radius: 18px;
     clip: true;
@@ -363,14 +366,14 @@ export component Preview inherits Rectangle {
             }
         }
         Glyph {
-            x: strip.width - 100px - 56px;
+            x: strip.width - 70px - 56px;
             width: 28px;
             height: 100%;
             text: "\u{e839}";
             font-size: 15px;
         }
         Glyph {
-            x: strip.width - 100px - 28px;
+            x: strip.width - 70px - 28px;
             width: 28px;
             height: 100%;
             text: "\u{e995}";

@@ -10,6 +10,7 @@ mod update;
 use shell_core::{
     config::{BarRule, Config, Speed, Style, Theme},
     files,
+    lang::{self, tr, Language},
 };
 use slint::{Color, ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
 use std::{
@@ -26,18 +27,13 @@ use win_hooks::{
 
 slint::include_modules!();
 
+const LANGUAGES: [Language; 3] = [Language::Auto, Language::Es, Language::En];
 const SPEEDS: [Speed; 4] = [Speed::Slow, Speed::Normal, Speed::Fast, Speed::Off];
 
-/// Passed to the new studio after an update.
-const UPDATED: &str = "--updated";
 const UPDATES_PAGE: i32 = 5;
 // Values of `update-state` in widgets.slint
 const UP_TO_DATE: i32 = 2;
 const PROBLEM: i32 = 5;
-
-fn tr(es: &'static str, en: &'static str) -> &'static str {
-    if system::spanish() { es } else { en }
-}
 
 fn show_update(window: &Studio, state: i32, text: &str) {
     let cfg = window.global::<Cfg>();
@@ -89,8 +85,14 @@ fn config_path() -> PathBuf {
 }
 
 fn main() -> Result<(), slint::PlatformError> {
+    if update::take_new_names() {
+        return Ok(());
+    }
+    files::adopt_old_home();
+    system::adopt_old_autostart();
+    lang::set_system(system::spanish());
     // After an update the old window is still closing when the new one starts.
-    let updated = std::env::args().any(|a| a == UPDATED);
+    let updated = std::env::args().any(|a| a == update::UPDATED);
     let mut presence = Presence::studio();
     for _ in 0..50 {
         if presence.is_some() || !updated {
@@ -103,22 +105,19 @@ fn main() -> Result<(), slint::PlatformError> {
     update::clean_up();
     let window = Studio::new()?;
     let cfg = window.global::<Cfg>();
-    let es = system::spanish();
-    cfg.set_es(es);
     cfg.set_presets(ModelRc::new(VecModel::from(presets())));
 
     let (config, problem) = Config::load(&config_path());
+    lang::choose(config.language);
+    cfg.set_es(lang::spanish());
     if problem.is_some() {
-        cfg.set_message(
-            if es {
-                "config.toml tenía errores. Al guardar quedará una copia en config.broken.toml."
-            } else {
-                "config.toml had mistakes. Saving keeps a copy in config.broken.toml."
-            }
-            .into(),
+        let text = tr(
+            "config.toml tenía errores. Al guardar quedará una copia en config.broken.toml.",
+            "config.toml had mistakes. Saving keeps a copy in config.broken.toml.",
         );
+        cfg.set_message(text.into());
     }
-    let (displays, infos) = displays(es);
+    let (displays, infos) = displays();
     cfg.set_monitors(ModelRc::new(VecModel::from(infos)));
     let current = displays.iter().position(|d| d.primary).unwrap_or(0);
     let state = Rc::new(RefCell::new(State { original: config.clone(), config, monitors: displays, current }));
@@ -147,6 +146,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(window) = window.upgrade() else { return };
             let mut state = state.borrow_mut();
             read(&window, &mut state);
+            speak(&window, state.config.language);
             window.global::<Cfg>().set_dirty(state.config != state.original);
             save_soon();
         }
@@ -177,6 +177,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(window) = window.upgrade() else { return };
             let mut state = state.borrow_mut();
             state.config = state.original.clone();
+            speak(&window, state.config.language);
             show(&window, &state);
             window.global::<Cfg>().set_dirty(false);
             save_soon();
@@ -243,7 +244,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 let _ = window.upgrade_in_event_loop(move |w| match result {
                     Ok(()) => {
                         if let Ok(exe) = std::env::current_exe() {
-                            let _ = std::process::Command::new(update::installed(&exe)).arg(UPDATED).spawn();
+                            let _ = std::process::Command::new(update::installed(&exe)).arg(update::UPDATED).spawn();
                         }
                         let _ = slint::quit_event_loop();
                     }
@@ -260,7 +261,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let cfg = window.global::<Cfg>();
             cfg.set_running(daemon_running());
             if let Some(mb) = system::daemon_memory() {
-                let word = if es { "de memoria" } else { "of memory" };
+                let word = tr("de memoria", "of memory");
                 cfg.set_usage(format!("{mb:.0} MB {word}").into());
             }
         }
@@ -292,6 +293,15 @@ fn save(window: &Studio, state: &State) {
     }
 }
 
+/// Changes the language of the whole window.
+fn speak(window: &Studio, l: Language) {
+    if lang::choose(l) {
+        let cfg = window.global::<Cfg>();
+        cfg.set_es(lang::spanish());
+        cfg.set_monitors(ModelRc::new(VecModel::from(displays().1)));
+    }
+}
+
 /// Copies the settings into the window.
 fn show(window: &Studio, s: &State) {
     let cfg = window.global::<Cfg>();
@@ -305,12 +315,14 @@ fn show(window: &Studio, s: &State) {
     cfg.set_speed(SPEEDS.iter().position(|v| *v == s.config.motion.speed).unwrap_or(1) as i32);
     cfg.set_win_key(s.config.launcher.win_key);
     cfg.set_menu(s.config.menu.enabled);
+    cfg.set_language(LANGUAGES.iter().position(|l| *l == s.config.language).unwrap_or(0) as i32);
     cfg.set_monitor(s.current as i32);
     if let Some(d) = s.monitors.get(s.current) {
         let rule = s.config.rule(&d.device_path, d.primary);
         cfg.set_enabled(rule.enabled);
         cfg.set_dock(rule.style == Style::Dock);
         cfg.set_auto_hide(rule.auto_hide);
+        cfg.set_stretch(rule.stretch);
         cfg.set_height(rule.height);
         cfg.set_icon(rule.icon_size);
         cfg.set_all_windows(rule.all_windows);
@@ -330,11 +342,13 @@ fn read(window: &Studio, s: &mut State) {
     s.config.motion.speed = SPEEDS[(cfg.get_speed().max(0) as usize).min(3)];
     s.config.launcher.win_key = cfg.get_win_key();
     s.config.menu.enabled = cfg.get_menu();
+    s.config.language = LANGUAGES[(cfg.get_language().max(0) as usize).min(2)];
     let Some(d) = s.monitors.get(s.current) else { return };
     let rule = BarRule {
         enabled: cfg.get_enabled(),
         style: if cfg.get_dock() { Style::Dock } else { Style::Edge },
         auto_hide: cfg.get_auto_hide(),
+        stretch: cfg.get_stretch(),
         height: cfg.get_height(),
         icon_size: cfg.get_icon(),
         all_windows: cfg.get_all_windows(),
@@ -344,17 +358,13 @@ fn read(window: &Studio, s: &mut State) {
     s.config.set_rule(&d.device_path, d.primary, &d.id, rule);
 }
 
-fn displays(es: bool) -> (Vec<Display>, Vec<MonitorInfo>) {
+fn displays() -> (Vec<Display>, Vec<MonitorInfo>) {
     let all = monitors::all();
     all.iter()
         .map(|m| {
             let id = monitors::rule_id(&m.device_path, &all);
             let (w, h) = (m.rect.right - m.rect.left, m.rect.bottom - m.rect.top);
-            let main = match (m.primary, es) {
-                (true, true) => " · Principal",
-                (true, false) => " · Primary",
-                _ => "",
-            };
+            let main = if m.primary { tr(" · Principal", " · Primary") } else { "" };
             let info = MonitorInfo {
                 name: monitors::friendly_name(&m.device_path).unwrap_or_else(|| id.clone()).into(),
                 detail: format!("{w} × {h}{main}").into(),
