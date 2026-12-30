@@ -2,6 +2,10 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.4.5
+
+- New installations open with Windows from the first run. It can be turned off on the Behavior page, and it stays off.
+
 ## 0.4.4
 
 - Lock, sleep, restart and shut down from the launcher, by typing or from the menu of the bar. Shutting down and restarting ask for a second press.

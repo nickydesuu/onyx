@@ -96,7 +96,7 @@ fn main() -> Result<(), slint::PlatformError> {
         return Ok(());
     }
     files::adopt_old_home();
-    system::adopt_old_autostart();
+    system::prepare_autostart(&config_path());
     lang::set_system(system::spanish());
     // After an update the old window is still closing when the new one starts.
     let updated = std::env::args().any(|a| a == update::UPDATED);
@@ -129,7 +129,7 @@ fn main() -> Result<(), slint::PlatformError> {
     let current = displays.iter().position(|d| d.primary).unwrap_or(0);
     let state = Rc::new(RefCell::new(State { original: config.clone(), config, monitors: displays, current }));
     show(&window, &state.borrow());
-    cfg.set_autostart(system::autostart());
+    cfg.set_autostart(win_hooks::autostart::is_on());
 
     let saver = Rc::new(Timer::default());
     let save_soon = {

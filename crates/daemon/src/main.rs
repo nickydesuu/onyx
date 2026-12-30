@@ -10,7 +10,7 @@ mod menu;
 mod status;
 mod win;
 
-use win_hooks::{signal::Presence, taskbar};
+use win_hooks::{autostart, signal::Presence, taskbar};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 
 fn main() {
@@ -33,6 +33,9 @@ fn main() {
 fn run() {
     let Some(_presence) = Presence::daemon() else { return };
     log::start();
+    if let Ok(exe) = std::env::current_exe() {
+        autostart::on_start(&exe, &app::config_path());
+    }
     // A leftover journal means the last run was cut short: start from a clean
     // Windows so the original state is never lost.
     if shell_core::journal::Journal::read().is_some() {

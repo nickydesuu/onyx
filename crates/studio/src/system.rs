@@ -1,10 +1,11 @@
 //! The few things the studio asks Windows for.
 
 use std::{path::PathBuf, process::Command};
+use win_hooks::autostart;
 use windows::{
-    core::{w, Interface, HSTRING, PCWSTR},
+    core::{w, Interface, HSTRING},
     Win32::{
-        Foundation::{CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_SUCCESS},
+        Foundation::CloseHandle,
         Globalization::GetUserDefaultUILanguage,
         System::{
             Com::{
@@ -12,7 +13,6 @@ use windows::{
             },
             Diagnostics::ToolHelp::*,
             ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2},
-            Registry::*,
             Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::Shell::{
@@ -21,9 +21,6 @@ use windows::{
     },
 };
 
-const RUN_KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_NAME: PCWSTR = w!("Onyx");
-const OLD_RUN_NAME: PCWSTR = w!("appcustom");
 const DAEMON: &str = "onyx.exe";
 
 pub fn spanish() -> bool {
@@ -50,52 +47,15 @@ pub fn open_folder(path: &std::path::Path) {
     let _ = Command::new("explorer.exe").arg(path).spawn();
 }
 
-pub fn autostart() -> bool {
-    starts_with_windows(RUN_NAME)
-}
-
-fn starts_with_windows(name: PCWSTR) -> bool {
-    let mut size = 0;
-    let found = unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN_KEY, name, RRF_RT_REG_SZ, None, None, Some(&mut size)) };
-    found == ERROR_SUCCESS
-}
-
-/// Keeps "start with Windows" on for whoever had it before the new name.
-pub fn adopt_old_autostart() {
-    if starts_with_windows(OLD_RUN_NAME) && set_autostart(true) {
-        unsafe {
-            let mut key = HKEY::default();
-            if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key) == ERROR_SUCCESS {
-                let _ = RegDeleteValueW(key, OLD_RUN_NAME);
-                let _ = RegCloseKey(key);
-            }
-        }
-    }
-}
-
 pub fn set_autostart(on: bool) -> bool {
-    unsafe {
-        let mut key = HKEY::default();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY, None, KEY_SET_VALUE, &mut key) != ERROR_SUCCESS {
-            return false;
-        }
-        let result = if on {
-            match daemon_path() {
-                Some(p) => {
-                    let command: Vec<u16> = format!("\"{}\"", p.display()).encode_utf16().chain([0]).collect();
-                    let bytes = std::slice::from_raw_parts(command.as_ptr() as *const u8, command.len() * 2);
-                    RegSetValueExW(key, RUN_NAME, None, REG_SZ, Some(bytes))
-                }
-                None => ERROR_FILE_NOT_FOUND,
-            }
-        } else {
-            RegDeleteValueW(key, RUN_NAME)
-        };
-        let _ = RegCloseKey(key);
-        result == ERROR_SUCCESS
-    }
+    if on { daemon_path().is_some_and(|p| autostart::turn_on(&p)) } else { autostart::turn_off() }
 }
 
+pub fn prepare_autostart(settings: &std::path::Path) {
+    if let Some(p) = daemon_path() {
+        autostart::on_start(&p, settings);
+    }
+}
 /// Shortcut to the studio in the user's own Start menu.
 fn shortcut() -> Option<PathBuf> {
     let programs = PathBuf::from(std::env::var_os("APPDATA")?).join("Microsoft\\Windows\\Start Menu\\Programs");

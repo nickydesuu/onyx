@@ -133,7 +133,7 @@ thread_local! {
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
 }
 
-fn config_path() -> std::path::PathBuf {
+pub fn config_path() -> std::path::PathBuf {
     files::home().join("config.toml")
 }
 

@@ -34,7 +34,7 @@ Si nada responde, abre el Administrador de tareas (`Ctrl+Mayús+Esc`) y reinicia
 
 ## Instalar
 
-Descarga `onyx.exe` y `onyx-studio.exe` de [Releases](https://github.com/nickydesuu/onyx/releases/latest), ponlos juntos en una carpeta tuya y abre `onyx.exe`. Los programas no están firmados, así que Windows puede mostrar un aviso la primera vez.
+Descarga `onyx.exe` y `onyx-studio.exe` de [Releases](https://github.com/nickydesuu/onyx/releases/latest), ponlos juntos en una carpeta tuya y abre `onyx.exe`. Los programas no están firmados, así que Windows puede mostrar un aviso la primera vez. Desde entonces Onyx se abre con Windows; puedes apagarlo en la página Comportamiento del configurador.
 
 Para actualizar, abre el configurador y ve a **Actualizaciones**.
 
@@ -52,7 +52,7 @@ cargo build --release
 
 ## Ajustes
 
-Abre `onyx-studio.exe`, o escribe "onyx" en el lanzador. Los cambios se guardan y se ven al momento en la barra real. Ahí también está la opción de abrir la barra al iniciar Windows, apagada de fábrica. Al cerrarlo no queda nada en marcha.
+Abre `onyx-studio.exe`, o escribe "onyx" en el lanzador. Los cambios se guardan y se ven al momento en la barra real. Ahí también está la opción de abrir la barra al iniciar Windows, encendida de fábrica. Al cerrarlo no queda nada en marcha.
 
 También se puede editar a mano `%USERPROFILE%\.onyx\config.toml`. Después, escribe "Recargar ajustes de la barra" en el lanzador. El configurador respeta tus comentarios en ese archivo. Para dar a un monitor su propia regla:
 

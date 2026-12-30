@@ -4,6 +4,7 @@
 pub mod appbar;
 pub mod apps;
 pub mod audio;
+pub mod autostart;
 pub mod desktop;
 pub mod games;
 pub mod keyboard;
