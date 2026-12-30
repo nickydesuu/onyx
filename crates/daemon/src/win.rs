@@ -9,7 +9,10 @@ use windows::{
         Globalization::{GetDateFormatEx, GetUserDefaultUILanguage, ENUM_DATE_FORMATS_FLAGS},
         Graphics::Gdi::{CreateRectRgn, GetStockObject, SetWindowRgn, BLACK_BRUSH, HBRUSH},
         System::{LibraryLoader::GetModuleHandleW, SystemInformation::GetLocalTime},
-        UI::WindowsAndMessaging::*,
+        UI::{
+            Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
+            WindowsAndMessaging::*,
+        },
     },
 };
 
@@ -99,6 +102,15 @@ pub fn clock() -> (String, String, u32) {
 /// Whether Windows itself is in Spanish.
 pub fn system_spanish() -> bool {
     unsafe { GetUserDefaultUILanguage() & 0x3FF == 0x0A }
+}
+
+/// Sends every mouse message to `hwnd` until released.
+pub fn capture_mouse(hwnd: HWND) {
+    unsafe { SetCapture(hwnd) };
+}
+
+pub fn release_mouse() {
+    let _ = unsafe { ReleaseCapture() };
 }
 
 /// Limits where a window is drawn and clicked; `None` is all of it.

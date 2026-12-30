@@ -353,6 +353,14 @@ impl App {
                 Zone::Tray(_) => {}
             },
             Click::Launcher => self.toggle_launcher(),
+            Click::Reordered(keys) => {
+                let place = |p: &Pin| keys.iter().position(|k| *k == p.key).unwrap_or(usize::MAX);
+                let mut pins = self.shared.config.pin.clone();
+                pins.sort_by_key(place);
+                if pins != self.shared.config.pin {
+                    self.change_config(|c| c.pin = pins);
+                }
+            }
             Click::App { key, windows } if windows.is_empty() => self.launch(&key),
             Click::App { windows: list, .. } => {
                 let list: Vec<HWND> = list.into_iter().filter(|h| apps::exists(*h)).collect();
@@ -571,6 +579,10 @@ impl App {
         match msg {
             WM_MOUSEMOVE => {
                 track_leave(hwnd);
+                // 1 is the left button: released where we could not see it.
+                if wp.0 & 1 == 0 {
+                    report(b.cancel_drag(s));
+                }
                 report(b.mouse(s, Some((x, y))));
             }
             WM_MOUSELEAVE => report(b.mouse(s, None)),
@@ -581,7 +593,7 @@ impl App {
                 match msg {
                     WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => b.press(x, y),
                     WM_LBUTTONUP => {
-                        if let Some(c) = b.release(x, y) {
+                        if let Some(c) = b.release(s, x, y) {
                             self.click(c, hwnd);
                         }
                     }

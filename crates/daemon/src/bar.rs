@@ -36,12 +36,26 @@ const PAD: f32 = 8.0;
 /// Between the apps and the status area of a dock.
 const MIDDLE: f32 = 10.0;
 const SENSOR_PX: i32 = 2;
+/// How far the mouse moves before a click becomes a drag.
+const DRAG_START: f32 = 6.0;
 
 pub enum Click {
     Launcher,
     App { key: String, windows: Vec<HWND> },
     /// A button of the status area; `x` is its centre in screen pixels.
     Status { zone: Zone, x: i32 },
+    /// Dragged to another place: the pinned apps in their new order.
+    Reordered(Vec<String>),
+}
+
+/// An app being moved along the bar.
+struct Drag {
+    from: usize,
+    to: usize,
+    /// Pointer when pressed, and its distance to the left of the icon's cell.
+    start: f32,
+    grab: f32,
+    moving: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -97,6 +111,7 @@ pub struct Bar {
     items: Vec<Item>,
     hover: Option<Target>,
     pressed: Option<Target>,
+    drag: Option<Drag>,
     active: HWND,
     shown: bool,
     fullscreen: bool,
@@ -158,6 +173,7 @@ impl Bar {
             items: Vec::new(),
             hover: None,
             pressed: None,
+            drag: None,
             active: HWND::default(),
             shown: false,
             fullscreen: false,
@@ -327,6 +343,9 @@ impl Bar {
 
         let after = self.items.iter().map(|i| (i.key.clone(), i.windows.len()));
         let changed = !after.eq(before);
+        if changed || stretched {
+            self.cancel_drag(s)?;
+        }
         if changed {
             self.clear_hover(s)?;
         }
@@ -334,6 +353,10 @@ impl Bar {
         for i in added {
             let (x, y) = self.icon_pos(i);
             place(&self.items[i].icon.visual, x * self.monitor.scale, y * self.monitor.scale)?;
+        }
+        // A drag in progress keeps the icons where the pointer has them.
+        if self.drag.as_ref().is_some_and(|d| d.moving) {
+            return Ok(());
         }
         if changed || stretched || self.active != active {
             self.active = active;
@@ -544,8 +567,76 @@ impl Bar {
             .or_else(|| index(self.form.apps_x, Self::cell(&self.rule), self.items.len()).map(Target::Item))
     }
 
+    /// Follows the pointer with the app that was pressed.
+    fn drag_to(&mut self, s: &Shared, x: i32) -> Result<()> {
+        let (k, cell) = (self.monitor.scale, Self::cell(&self.rule));
+        let x = x as f32 / k - self.form.apps_x;
+        let Some(d) = &mut self.drag else { return Ok(()) };
+        if !d.moving {
+            if (x - d.start).abs() < DRAG_START {
+                return Ok(());
+            }
+            d.moving = true;
+            // On top of the icons it passes over.
+            let icon = &self.items[d.from].icon.visual;
+            self.icons.Children()?.Remove(icon)?;
+            push(&self.icons, icon)?;
+            s.gfx.fade(&self.hover_pill.visual, 0.0, 80)?;
+            if let Some((dots, _)) = &self.dots {
+                s.gfx.fade(&dots.visual, 0.0, 80)?;
+            }
+        }
+        // Pinned apps stay together at the front.
+        let pins = s.config.pin.len();
+        let (first, last) = if d.from <= pins { (1, pins) } else { (pins + 1, self.items.len() - 1) };
+        let left = (x - d.grab).clamp(first as f32 * cell, last as f32 * cell);
+        let to = (left / cell).round() as usize;
+        let (from, moved) = (d.from, std::mem::replace(&mut d.to, to) != to);
+        let y = self.icon_pos(0).1;
+        place(&self.items[from].icon.visual, (left + 8.0) * k, y * k)?;
+        if moved {
+            for (i, item) in self.items.iter().enumerate().filter(|(i, _)| *i != from) {
+                let (x, y) = self.icon_pos(slot(i, from, to));
+                s.gfx.spring_offset(&item.icon.visual, x * k, y * k)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Settles every icon in its place and shows the marks again.
+    fn settle(&mut self, s: &Shared) -> Result<()> {
+        let k = self.monitor.scale;
+        for (i, item) in self.items.iter().enumerate() {
+            let (x, y) = self.icon_pos(i);
+            s.gfx.spring_offset(&item.icon.visual, x * k, y * k)?;
+        }
+        self.paint_dots(s)?;
+        match &self.dots {
+            Some((dots, _)) => s.gfx.fade(&dots.visual, 1.0, 160),
+            None => Ok(()),
+        }
+    }
+
+    /// The button was released elsewhere, or the bar changed meanwhile.
+    pub fn cancel_drag(&mut self, s: &Shared) -> Result<()> {
+        match self.drag.take() {
+            Some(d) => {
+                self.pressed = None;
+                win::release_mouse();
+                if d.moving { self.settle(s) } else { Ok(()) }
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Mouse moved over the bar (client pixels), or left it.
     pub fn mouse(&mut self, s: &Shared, at: Option<(i32, i32)>) -> Result<()> {
+        if let (Some(_), Some((x, _))) = (&self.drag, at) {
+            self.drag_to(s, x)?;
+            if self.drag.as_ref().is_some_and(|d| d.moving) {
+                return Ok(());
+            }
+        }
         let hover = at.and_then(|(x, y)| self.hit(x, y));
         if hover == self.hover {
             return Ok(());
@@ -585,9 +676,32 @@ impl Bar {
 
     pub fn press(&mut self, x: i32, y: i32) {
         self.pressed = self.hit(x, y);
+        self.drag = None;
+        if let Some(Target::Item(from)) = self.pressed.filter(|t| *t != Target::Item(0)) {
+            let start = x as f32 / self.monitor.scale - self.form.apps_x;
+            let grab = start - from as f32 * Self::cell(&self.rule);
+            self.drag = Some(Drag { from, to: from, start, grab, moving: false });
+            // Keeps receiving the mouse when it leaves the bar.
+            win::capture_mouse(self.hwnd);
+        }
     }
 
-    pub fn release(&mut self, x: i32, y: i32) -> Option<Click> {
+    pub fn release(&mut self, s: &Shared, x: i32, y: i32) -> Option<Click> {
+        if let Some(d) = self.drag.take() {
+            win::release_mouse();
+            if d.moving {
+                self.pressed = None;
+                self.hover = None;
+                let item = self.items.remove(d.from);
+                let _ = s.gfx.spring_scale(&item.icon.visual, 1.0);
+                self.items.insert(d.to, item);
+                if let Err(e) = self.settle(s) {
+                    crate::log::write(&format!("ui: {e}"));
+                }
+                let pins = &self.items[1..=s.config.pin.len().min(self.items.len() - 1)];
+                return Some(Click::Reordered(pins.iter().map(|i| i.key.clone()).collect()));
+            }
+        }
         let target = self.pressed.take().filter(|p| self.hit(x, y) == Some(*p))?;
         Some(match target {
             Target::Item(0) => Click::Launcher,
@@ -689,6 +803,7 @@ impl Bar {
             ..self.rect
         };
         self.pinned
+            || self.drag.is_some()
             || self.preview
             || win::inside(&shape, p)
             || self.sensor_rect().is_some_and(|r| win::inside(&r, p))
@@ -711,6 +826,19 @@ impl Bar {
     }
 }
 
+/// Where app `i` shows while the one at `from` is held over `to`.
+fn slot(i: usize, from: usize, to: usize) -> usize {
+    if i == from {
+        to
+    } else if from < i && i <= to {
+        i - 1
+    } else if to <= i && i < from {
+        i + 1
+    } else {
+        i
+    }
+}
+
 /// Uses a fixed time, so the bar does not change size every minute.
 fn clock_width(s: &Shared) -> f32 {
     let (_, date, _) = win::clock();
@@ -725,6 +853,23 @@ impl Drop for Bar {
         self.scene = None;
         for h in [Some(self.hwnd), self.sensor].into_iter().flatten() {
             let _ = unsafe { DestroyWindow(h) };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::slot;
+
+    #[test]
+    fn neighbours_make_room_for_the_dragged_app() {
+        for (from, to) in [(1, 4), (4, 1), (2, 3), (3, 3)] {
+            let mut order: Vec<usize> = (0..6).collect();
+            let moved = order.remove(from);
+            order.insert(to, moved);
+            for i in 0..6 {
+                assert_eq!(order[slot(i, from, to)], i, "{from} to {to}");
+            }
         }
     }
 }

@@ -13,6 +13,7 @@ Barra de tareas y lanzador para Windows 11, escritos en Rust. Sustituyen a los d
 - **Oculta la barra de Windows** y pone una propia en cada monitor: un dock flotante con ocultación automática en el principal y una barra fija en los demás.
 - **La tecla Windows sola abre el lanzador.** Los atajos con Win no se bloquean.
 - **Dock que se transforma:** si está siempre visible, se estira hasta ser una barra recta mientras haya una ventana maximizada.
+- **Arrastra las apps** para ordenarlas. Las ancladas van siempre delante.
 - **Clic derecho en una app de la barra:** nueva ventana, anclar, cerrar o finalizar tarea. El clic central abre otra ventana.
 - **Español e inglés**, se elige en el configurador.
 - **Junto al reloj:** iconos de otros programas, red y volumen. La rueda sobre el altavoz cambia el volumen; el clic abre un panel. El icono de red abre la lista de redes de Windows.
