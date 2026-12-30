@@ -1,0 +1,29 @@
+name: Release
+
+# Publishing a version: change `version` in Cargo.toml, commit, and push a tag
+# with the same number (v0.2.0). The studio offers it to everyone afterwards.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag must match Cargo.toml
+        shell: bash
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked
+      - name: Publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            target/release/appcustom-daemon.exe target/release/appcustom-studio.exe

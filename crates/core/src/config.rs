@@ -1,0 +1,432 @@
+use serde::{Deserialize, Serialize};
+use std::{fs, path::Path};
+
+use crate::files::write_atomic;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Applies to the primary display unless a `[[monitor]]` rule matches it.
+    pub primary: BarRule,
+    /// Applies to every other display unless a `[[monitor]]` rule matches it.
+    pub secondary: BarRule,
+    pub theme: Theme,
+    pub launcher: Launcher,
+    pub motion: Motion,
+    pub menu: Menu,
+    /// Per-display overrides.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub monitor: Vec<MonitorRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MonitorRule {
+    /// Any part of the device path, e.g. "MSI3CE6". Stable across reboots,
+    /// unlike `\\.\DISPLAY1`.
+    pub id: String,
+    #[serde(flatten)]
+    pub bar: BarRule,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    /// Floating pill sized to its content.
+    Dock,
+    /// Full width of the display.
+    Edge,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BarRule {
+    pub enabled: bool,
+    pub style: Style,
+    pub auto_hide: bool,
+    /// Bar thickness, in 96-dpi units.
+    pub height: f32,
+    pub icon_size: f32,
+    /// Show windows from every display instead of just this one.
+    pub all_windows: bool,
+    pub reveal_delay_ms: u32,
+    pub hide_delay_ms: u32,
+}
+
+impl Default for BarRule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            style: Style::Dock,
+            auto_hide: true,
+            height: 56.0,
+            icon_size: 32.0,
+            all_windows: true,
+            reveal_delay_ms: 60,
+            hide_delay_ms: 450,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Theme {
+    /// `false` paints solid black, which is best on OLED.
+    pub glass: bool,
+    /// Opacity of the black tint over the glass, 0 to 1.
+    pub tint: f32,
+    pub radius: f32,
+    /// `#rrggbb`
+    pub accent: String,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self { glass: true, tint: 0.62, radius: 18.0, accent: "#a78bfa".into() }
+    }
+}
+
+impl Theme {
+    pub fn accent_rgb(&self) -> (f32, f32, f32) {
+        let hex = self.accent.trim_start_matches('#');
+        match u32::from_str_radix(hex, 16) {
+            Ok(v) if hex.len() == 6 => (
+                (v >> 16 & 255) as f32 / 255.0,
+                (v >> 8 & 255) as f32 / 255.0,
+                (v & 255) as f32 / 255.0,
+            ),
+            _ => (0.655, 0.545, 0.98),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Launcher {
+    /// Open the launcher with a lone Windows-key tap.
+    pub win_key: bool,
+}
+
+impl Default for Launcher {
+    fn default() -> Self {
+        Self { win_key: true }
+    }
+}
+
+/// Right-click menu of the desktop.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Menu {
+    pub enabled: bool,
+    /// Extra entries.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub command: Vec<MenuCommand>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MenuCommand {
+    pub name: String,
+    /// Program, file, folder or web address.
+    pub run: String,
+    #[serde(default)]
+    pub args: String,
+}
+
+impl Default for Menu {
+    fn default() -> Self {
+        Self { enabled: true, command: Vec::new() }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Motion {
+    pub speed: Speed,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Speed {
+    Slow,
+    #[default]
+    Normal,
+    Fast,
+    Off,
+}
+
+impl Speed {
+    /// Multiplies every animation's duration; 0 means no animation.
+    pub fn duration(self) -> f32 {
+        match self {
+            Self::Slow => 2.0,
+            Self::Normal => 1.0,
+            Self::Fast => 0.5,
+            Self::Off => 0.0,
+        }
+    }
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            primary: BarRule::default(),
+            secondary: BarRule {
+                style: Style::Edge,
+                auto_hide: false,
+                height: 44.0,
+                icon_size: 26.0,
+                all_windows: false,
+                ..BarRule::default()
+            },
+            theme: Theme::default(),
+            launcher: Launcher::default(),
+            motion: Motion::default(),
+            menu: Menu::default(),
+            monitor: Vec::new(),
+        }
+    }
+}
+
+impl Config {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut c: Config = toml::from_str(text).map_err(|e| e.to_string())?;
+        c.clamp();
+        Ok(c)
+    }
+
+    /// Creates the file on first run. A broken file is left untouched and
+    /// reported, and the defaults are used.
+    pub fn load(path: &Path) -> (Self, Option<String>) {
+        match fs::read_to_string(path) {
+            Ok(text) => match Self::parse(&text) {
+                Ok(c) => (c, None),
+                Err(e) => (Self::default(), Some(e)),
+            },
+            Err(_) => {
+                let c = Self::default();
+                let err = toml::to_string_pretty(&c)
+                    .map_err(|e| e.to_string())
+                    .and_then(|t| write_atomic(path, &t).map_err(|e| e.to_string()))
+                    .err();
+                (c, err)
+            }
+        }
+    }
+
+    /// Writes the settings into `text`, touching only what changed so the
+    /// user's comments and layout survive.
+    pub fn write_into(&self, text: &str) -> Result<String, String> {
+        let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+        let new = toml::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let new: toml_edit::DocumentMut = new.parse().map_err(|e| format!("{e}"))?;
+        // An empty `key = []` would clash with a `[[key]]` block added by hand.
+        if self.monitor.is_empty() {
+            doc.remove("monitor");
+        }
+        if self.menu.command.is_empty() {
+            if let Some(menu) = doc.get_mut("menu").and_then(|m| m.as_table_like_mut()) {
+                menu.remove("command");
+            }
+        }
+        merge(doc.as_table_mut(), new.as_table());
+        let out = doc.to_string();
+        Self::parse(&out)?;
+        Ok(out)
+    }
+
+    /// A file with mistakes is kept next to the new one, as `config.broken.toml`.
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let text = fs::read_to_string(path).unwrap_or_default();
+        let out = match self.write_into(&text) {
+            Ok(out) => out,
+            Err(_) => {
+                fs::copy(path, path.with_extension("broken.toml")).map_err(|e| e.to_string())?;
+                self.write_into("")?
+            }
+        };
+        write_atomic(path, &out).map_err(|e| e.to_string())
+    }
+
+    pub fn rule(&self, device_path: &str, primary: bool) -> &BarRule {
+        let path = device_path.to_lowercase();
+        self.monitor
+            .iter()
+            .find(|m| !m.id.is_empty() && path.contains(&m.id.to_lowercase()))
+            .map(|m| &m.bar)
+            .unwrap_or(if primary { &self.primary } else { &self.secondary })
+    }
+
+    /// Changes one display only, adding a `[[monitor]]` rule if it needs one.
+    pub fn set_rule(&mut self, device_path: &str, primary: bool, id: &str, rule: BarRule) {
+        if *self.rule(device_path, primary) == rule {
+            return;
+        }
+        let path = device_path.to_lowercase();
+        match self.monitor.iter_mut().find(|m| !m.id.is_empty() && path.contains(&m.id.to_lowercase())) {
+            Some(m) => m.bar = rule,
+            None => self.monitor.push(MonitorRule { id: id.into(), bar: rule }),
+        }
+    }
+
+    fn clamp(&mut self) {
+        let rules = self.monitor.iter_mut().map(|m| &mut m.bar);
+        for r in rules.chain([&mut self.primary, &mut self.secondary]) {
+            r.height = r.height.clamp(28.0, 120.0);
+            r.icon_size = r.icon_size.clamp(14.0, r.height - 10.0);
+            r.hide_delay_ms = r.hide_delay_ms.clamp(50, 10_000);
+            r.reveal_delay_ms = r.reveal_delay_ms.min(5_000);
+        }
+        self.theme.tint = self.theme.tint.clamp(0.0, 1.0);
+        self.theme.radius = self.theme.radius.clamp(0.0, 60.0);
+    }
+}
+
+fn merge(old: &mut toml_edit::Table, new: &toml_edit::Table) {
+    use toml_edit::Item;
+    for (key, item) in new.iter() {
+        match (old.get_mut(key), item) {
+            (Some(Item::Table(o)), Item::Table(n)) => merge(o, n),
+            (Some(Item::Value(o)), Item::Value(n)) => {
+                if !same(o, n) {
+                    let decor = o.decor().clone();
+                    *o = tidy(n);
+                    *o.decor_mut() = decor;
+                }
+            }
+            (Some(o), n) if o.to_string().trim() == n.to_string().trim() => {}
+            (_, Item::Value(n)) => {
+                old.insert(key, Item::Value(tidy(n)));
+            }
+            (_, n) => {
+                let mut n = n.clone();
+                if let Item::Table(t) = &mut n {
+                    tidy_table(t);
+                } else if let Item::ArrayOfTables(list) = &mut n {
+                    list.iter_mut().for_each(tidy_table);
+                }
+                // Removing first drops the old position in the file.
+                old.remove(key);
+                old.insert(key, n);
+            }
+        }
+    }
+}
+
+fn same(a: &toml_edit::Value, b: &toml_edit::Value) -> bool {
+    match (a.as_float(), b.as_float()) {
+        (Some(x), Some(y)) => (x - y).abs() < 1e-4,
+        _ => a.to_string().trim() == b.to_string().trim(),
+    }
+}
+
+/// 0.62, not 0.6200000047683716.
+fn tidy(v: &toml_edit::Value) -> toml_edit::Value {
+    match v.as_float() {
+        Some(f) => ((f * 1000.0).round() / 1000.0).into(),
+        None => v.clone(),
+    }
+}
+
+fn tidy_table(t: &mut toml_edit::Table) {
+    // After every table that is already in the file.
+    t.set_position(10_000);
+    for (_, item) in t.iter_mut() {
+        if let toml_edit::Item::Value(v) = item {
+            let decor = v.decor().clone();
+            *v = tidy(v);
+            *v.decor_mut() = decor;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_round_trip() {
+        let c = Config::default();
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn partial_file_and_monitor_override() {
+        let c = Config::parse(
+            "[theme]\nglass = false\n[[monitor]]\nid = \"gsm5bb4\"\nstyle = \"dock\"\nheight = 500.0\n",
+        )
+        .unwrap();
+        assert!(!c.theme.glass);
+        assert_eq!(c.rule(r"\\?\DISPLAY#GSM5BB4#5", false).height, 120.0);
+        assert_eq!(c.rule(r"\\?\DISPLAY#MSI3CE6#5", true), &c.primary);
+        assert_eq!(c.rule("other", false).style, Style::Edge);
+    }
+
+    #[test]
+    fn saving_keeps_comments_and_changes_only_what_differs() {
+        let text = "# mine\n[theme]\nglass = false # oled\ntint = 0.62\n";
+        let mut c = Config::parse(text).unwrap();
+        c.theme.tint = 0.4;
+        c.motion.speed = Speed::Fast;
+        let out = c.write_into(text).unwrap();
+        for part in ["# mine", "glass = false # oled", "tint = 0.4\n", "[motion]\nspeed = \"fast\""] {
+            assert!(out.contains(part), "{part} missing in:\n{out}");
+        }
+        assert_eq!(Config::parse(&out).unwrap(), c);
+        assert_eq!(c.write_into(&out).unwrap(), out);
+        assert!(c.write_into("nope [").is_err());
+    }
+
+    #[test]
+    fn saving_monitor_rules() {
+        let mut c = Config::default();
+        let first = c.write_into("").unwrap();
+        assert!(first.contains("tint = 0.62\n"), "{first}");
+        for id in ["A", "B"] {
+            c.monitor.push(MonitorRule { id: id.into(), bar: BarRule { height: 40.5, icon_size: 20.0, ..BarRule::default() } });
+            let out = c.write_into(&first).unwrap();
+            assert_eq!(Config::parse(&out).unwrap(), c, "{out}");
+        }
+        let two = c.write_into(&first).unwrap();
+        c.monitor.clear();
+        assert_eq!(Config::parse(&c.write_into(&two).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn blocks_can_be_added_by_hand_to_a_saved_file() {
+        let old = "monitor = []\n[menu]\nenabled = true\ncommand = []\n";
+        for text in ["", old] {
+            let saved = Config::default().write_into(text).unwrap();
+            let edited = saved + "\n[[menu.command]]\nname = \"a\"\nrun = \"b\"\n[[monitor]]\nid = \"X\"\n";
+            let c = Config::parse(&edited).unwrap();
+            assert_eq!((c.menu.command.len(), c.monitor.len()), (1, 1));
+        }
+    }
+
+    #[test]
+    fn own_menu_commands() {
+        let text = "[menu]\n[[menu.command]]\nname = \"Notas\"\nrun = 'C:\\notas.txt'\n";
+        let mut c = Config::parse(text).unwrap();
+        assert!(c.menu.enabled);
+        assert_eq!((c.menu.command[0].run.as_str(), c.menu.command[0].args.as_str()), (r"C:\notas.txt", ""));
+        c.menu.enabled = false;
+        assert_eq!(Config::parse(&c.write_into(text).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn editing_one_display_leaves_the_other_alone() {
+        let (a, b) = (r"\\?\DISPLAY#AAA#1", r"\\?\DISPLAY#BBB#1");
+        let mut c = Config::default();
+        let before = c.rule(b, false).clone();
+        c.set_rule(a, true, "AAA", BarRule::default());
+        assert!(c.monitor.is_empty(), "nothing changed, no rule needed");
+        for height in [40.0, 48.0] {
+            c.set_rule(a, true, "AAA", BarRule { height, ..BarRule::default() });
+        }
+        assert_eq!((c.monitor.len(), c.rule(a, true).height), (1, 48.0));
+        assert_eq!(*c.rule(b, false), before);
+    }
+
+    #[test]
+    fn bad_file_is_reported() {
+        assert!(Config::parse("primary = 3").is_err());
+    }
+}

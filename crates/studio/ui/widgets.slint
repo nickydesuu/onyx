@@ -1,0 +1,399 @@
+// Everything the window reads or writes. Rust fills it in and listens to `edited`.
+export struct MonitorInfo {
+    name: string,
+    detail: string,
+}
+
+export struct Preset {
+    name: string,
+    glass: bool,
+    tint: float,
+    radius: float,
+    accent: color,
+    hex: string,
+}
+
+export global Cfg {
+    in property <bool> es: true;
+
+    // Theme
+    in-out property <bool> glass: true;
+    in-out property <float> tint: 0.62;
+    in-out property <float> radius: 18;
+    in-out property <color> accent: #a78bfa;
+    in-out property <string> hex: "#a78bfa";
+    in property <[Preset]> presets;
+
+    // The display being edited
+    in property <[MonitorInfo]> monitors;
+    in-out property <int> monitor: 0;
+    in-out property <bool> enabled: true;
+    in-out property <bool> dock: true;
+    in-out property <bool> auto-hide: true;
+    in-out property <float> height: 56;
+    in-out property <float> icon: 32;
+    in-out property <bool> all-windows: true;
+    in-out property <float> reveal: 60;
+    in-out property <float> hide: 450;
+
+    in-out property <int> speed: 1;
+    in-out property <bool> win-key: true;
+    in-out property <bool> menu: true;
+    in-out property <bool> autostart: false;
+
+    in property <bool> running: false;
+    in property <string> usage;
+    in property <string> message;
+    in property <bool> dirty: false;
+
+    in property <string> version;
+    // 0 idle, 1 checking, 2 up to date, 3 available, 4 installing, 5 problem
+    in property <int> update-state: 0;
+    in property <string> update-text;
+    in property <string> update-notes;
+    in property <float> update-progress;
+    callback check-updates();
+    callback install-update();
+
+    callback edited();
+    callback monitor-picked(int);
+    callback hex-typed(string);
+    callback autostart-changed(bool);
+    callback undo();
+    callback restore-windows();
+    callback start-bar();
+    callback open-folder();
+
+    public pure function t(es-text: string, en-text: string) -> string {
+        return es ? es-text : en-text;
+    }
+}
+
+export global Ink {
+    out property <color> bg: #050506;
+    out property <color> panel: #0e0e11;
+    out property <color> line: #ffffff16;
+    out property <color> text: #f4f4f6;
+    out property <color> dim: #9a9aa4;
+    out property <color> hover: #ffffff0f;
+    out property <color> track: #ffffff24;
+}
+
+export component Label inherits Text {
+    color: Ink.text;
+    font-size: 14px;
+    vertical-alignment: center;
+}
+
+export component Hint inherits Text {
+    color: Ink.dim;
+    font-size: 12px;
+    wrap: word-wrap;
+}
+
+export component Glyph inherits Text {
+    font-family: "Segoe Fluent Icons";
+    color: Ink.text;
+    horizontal-alignment: center;
+    vertical-alignment: center;
+}
+
+// Group of rows with a hairline border.
+export component Card inherits Rectangle {
+    background: Ink.panel;
+    border-radius: 16px;
+    border-width: 1px;
+    border-color: Ink.line;
+    VerticalLayout {
+        padding: 18px;
+        spacing: 18px;
+        @children
+    }
+}
+
+export component Toggle inherits Rectangle {
+    in-out property <bool> on;
+    callback toggled(bool);
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: root.on;
+    width: 44px;
+    height: 26px;
+    border-radius: 13px;
+    background: root.on ? Cfg.accent : Ink.track;
+    animate background { duration: 160ms; }
+    Rectangle {
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: white;
+        x: root.on ? 21px : 3px;
+        y: 3px;
+        animate x { duration: 180ms; easing: ease-out-back; }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.on = !root.on;
+            root.toggled(root.on);
+        }
+    }
+}
+
+// Title and explanation on the left, control on the right.
+export component Row inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> hint;
+    spacing: 24px;
+    VerticalLayout {
+        alignment: center;
+        spacing: 3px;
+        horizontal-stretch: 1;
+        Label { text: root.title; }
+        if root.hint != "": Hint { text: root.hint; }
+    }
+    VerticalLayout {
+        alignment: center;
+        @children
+    }
+}
+
+export component Slider inherits Rectangle {
+    in-out property <float> value;
+    in property <float> minimum: 0;
+    in property <float> maximum: 100;
+    in property <float> step: 1;
+    in property <string> suffix;
+    in property <float> shown: root.value;
+    callback edited();
+    accessible-role: slider;
+    accessible-value: root.shown;
+    width: 270px;
+    height: 28px;
+    property <float> ratio: clamp((root.value - root.minimum) / (root.maximum - root.minimum), 0, 1);
+    track := Rectangle {
+        x: 0;
+        width: 200px;
+        Rectangle {
+            x: 0;
+            height: 5px;
+            border-radius: 2.5px;
+            background: Ink.track;
+        }
+        Rectangle {
+            x: 0;
+            width: parent.width * root.ratio;
+            height: 5px;
+            border-radius: 2.5px;
+            background: Cfg.accent;
+        }
+        Rectangle {
+            property <length> size: touch.pressed || touch.has-hover ? 18px : 15px;
+            animate size { duration: 120ms; }
+            x: parent.width * root.ratio - self.size / 2;
+            width: self.size;
+            height: self.size;
+            border-radius: self.size / 2;
+            background: white;
+        }
+        touch := TouchArea {
+            mouse-cursor: pointer;
+            function follow() {
+                root.set(root.minimum + clamp(self.mouse-x / self.width, 0, 1) * (root.maximum - root.minimum));
+            }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    self.follow();
+                }
+            }
+            moved => {
+                self.follow();
+            }
+            scroll-event(e) => {
+                root.set(root.value + (e.delta-y > 0 ? root.step : -root.step));
+                accept
+            }
+        }
+    }
+    Label {
+        x: 210px;
+        width: 60px;
+        horizontal-alignment: right;
+        color: Ink.dim;
+        text: round(root.shown) + root.suffix;
+    }
+    function set(raw: float) {
+        root.value = clamp(round(raw / root.step) * root.step, root.minimum, root.maximum);
+        root.edited();
+    }
+}
+
+export component Segmented inherits Rectangle {
+    in property <[string]> options;
+    in-out property <int> current;
+    in property <length> cell: 92px;
+    callback picked(int);
+    width: root.options.length * root.cell + 6px;
+    height: 36px;
+    border-radius: 11px;
+    background: #ffffff10;
+    Rectangle {
+        x: 3px + root.current * root.cell;
+        width: root.cell;
+        height: 30px;
+        border-radius: 8px;
+        background: #ffffff26;
+        animate x { duration: 220ms; easing: ease-out-quint; }
+    }
+    for option[i] in root.options: Rectangle {
+        x: 3px + i * root.cell;
+        width: root.cell;
+        Label {
+            width: 100%;
+            height: 100%;
+            text: option;
+            font-size: 13px;
+            horizontal-alignment: center;
+            overflow: elide;
+            color: i == root.current ? Ink.text : Ink.dim;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => {
+                root.current = i;
+                root.picked(i);
+            }
+        }
+    }
+}
+
+export component Action inherits Rectangle {
+    in property <string> text;
+    in property <bool> strong;
+    in property <bool> active: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    height: 36px;
+    min-width: label.preferred-width + 32px;
+    border-radius: 11px;
+    opacity: root.active ? 1 : 0.4;
+    background: root.strong ? (touch.has-hover ? Cfg.accent.brighter(12%) : Cfg.accent) : (touch.has-hover ? #ffffff26 : #ffffff16);
+    animate background { duration: 120ms; }
+    label := Label {
+        width: 100%;
+        height: 100%;
+        text: root.text;
+        font-size: 13px;
+        horizontal-alignment: center;
+        color: root.strong ? #0a0a0c : Ink.text;
+    }
+    touch := TouchArea {
+        enabled: root.active;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// The bar at real size, on a sample wallpaper.
+export component Preview inherits Rectangle {
+    in property <bool> glass: Cfg.glass;
+    in property <float> tint: Cfg.tint;
+    in property <float> radius: Cfg.radius;
+    in property <color> accent: Cfg.accent;
+    in property <bool> dock: Cfg.dock;
+    in property <float> bar: Cfg.height;
+    in property <float> icon: Cfg.icon;
+    property <length> bar-h: root.bar * 1px;
+    property <length> icon-h: root.icon * 1px;
+    property <length> cell: root.icon-h + 16px;
+    property <length> wanted: 16px + root.cell * 5 + 10px + 56px + 92px;
+    height: 210px;
+    border-radius: 18px;
+    clip: true;
+    background: @linear-gradient(125deg, #1c2747 0%, #4a2f6b 45%, #a3496b 78%, #e08a5b 100%);
+    Rectangle {
+        x: parent.width * 0.62;
+        y: -60px;
+        width: 220px;
+        height: 220px;
+        border-radius: 110px;
+        background: @radial-gradient(circle, #ffd9a055 0%, #ffd9a000 70%);
+    }
+    strip := Rectangle {
+        width: root.dock ? min(root.wanted, parent.width - 24px) : parent.width;
+        height: root.bar-h;
+        y: parent.height - self.height - (root.dock ? 14px : 0px);
+        clip: true;
+        border-radius: root.dock ? min(root.radius * 1px, self.height / 2) : 0px;
+        border-width: root.dock ? 1px : 0px;
+        border-color: #ffffff24;
+        background: root.glass ? black.with-alpha(root.tint) : black;
+        animate width, border-radius { duration: 200ms; easing: ease-out-quint; }
+        for c[i] in [Colors.transparent, #ffb83d, #3aa0ff, #37c978, #ef6351]: Rectangle {
+            x: (root.dock ? 8px : (strip.width - root.cell * 5) / 2) + i * root.cell + 8px;
+            y: (strip.height - root.icon-h) / 2 - 1.5px;
+            width: root.icon-h;
+            height: root.icon-h;
+            Rectangle {
+                border-radius: root.icon-h * 0.24;
+                background: c;
+            }
+            if i == 0: Rectangle {
+                for p[n] in 4: Rectangle {
+                    property <length> d: root.icon-h * 0.27;
+                    property <length> gap: root.icon-h * 0.13;
+                    property <length> start: (root.icon-h - self.d * 2 - self.gap) / 2;
+                    x: self.start + mod(n, 2) * (self.d + self.gap);
+                    y: self.start + floor(n / 2) * (self.d + self.gap);
+                    width: self.d;
+                    height: self.d;
+                    border-radius: self.d * 0.34;
+                    background: n == 3 ? root.accent : #ffffffea;
+                }
+            }
+            if i > 0 && i < 4: Rectangle {
+                property <length> len: i == 1 ? 14px : 4px;
+                x: (parent.width - self.len) / 2;
+                y: strip.height - 6.5px - parent.y;
+                width: self.len;
+                height: 3px;
+                border-radius: 1.5px;
+                background: i == 1 ? root.accent : #ffffff8c;
+            }
+        }
+        Glyph {
+            x: strip.width - 100px - 56px;
+            width: 28px;
+            height: 100%;
+            text: "\u{e839}";
+            font-size: 15px;
+        }
+        Glyph {
+            x: strip.width - 100px - 28px;
+            width: 28px;
+            height: 100%;
+            text: "\u{e995}";
+            font-size: 15px;
+        }
+        Text {
+            x: strip.width - 104px;
+            y: strip.height / 2 - 17px;
+            width: 92px;
+            text: "12:30";
+            color: #fffffff2;
+            font-size: 13.5px;
+            font-weight: 600;
+            horizontal-alignment: right;
+        }
+        Text {
+            x: strip.width - 104px;
+            y: strip.height / 2;
+            width: 92px;
+            text: Cfg.t("lu. 4 may.", "Mon 4 May");
+            color: #ffffff94;
+            font-size: 11px;
+            horizontal-alignment: right;
+        }
+    }
+}

@@ -1,0 +1,789 @@
+//! Owns every window and routes messages between them.
+
+use crate::{
+    bar::{Bar, Click},
+    flyout::{Card, Flyout, Hit},
+    guard,
+    launcher::{self, Command, Launcher},
+    log,
+    menu::{Action, Menu},
+    status::{Status, Zone},
+    win,
+};
+use shell_core::{config::Config, files};
+use shell_ui::{
+    icons::{Loader, Reply, Request, APPS_FOLDER},
+    Bitmap, Gfx, Rgba,
+};
+use std::{
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+};
+use win_hooks::{apps, desktop, keyboard, monitors, mouse, taskbar, tray};
+use windows::{
+    core::{w, Result},
+    Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
+        System::{
+            Com::{CoInitializeEx, COINIT_APARTMENTTHREADED},
+            Shutdown::LockWorkStation,
+        },
+        UI::{
+            Accessibility::{SetWinEventHook, HWINEVENTHOOK},
+            Controls::WM_MOUSELEAVE,
+            Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
+            Shell::ABN_FULLSCREENAPP,
+            WindowsAndMessaging::*,
+        },
+    },
+};
+
+const MSG_LAUNCHER: u32 = WM_APP + 10;
+const MSG_REPLY: u32 = WM_APP + 11;
+const MSG_APPBAR: u32 = WM_APP + 12;
+const MSG_DEACTIVATED: u32 = WM_APP + 13;
+const MSG_WINDOWS: u32 = WM_APP + 14;
+const MSG_AUDIO: u32 = WM_APP + 15;
+const MSG_NETWORK: u32 = WM_APP + 16;
+const MSG_TRAY: u32 = WM_APP + 17;
+const MSG_RELOAD: u32 = WM_APP + 18;
+const MSG_MENU: u32 = WM_APP + 19;
+
+const TIMER_CLOCK: usize = 1;
+const TIMER_WINDOWS: usize = 2;
+const TIMER_REBUILD: usize = 3;
+const TIMER_TRAY: usize = 4;
+
+const ICON_PX: u32 = 64;
+
+/// What bars and the launcher need but do not own.
+pub struct Shared {
+    pub gfx: Gfx,
+    pub config: Config,
+    pub loader: Loader,
+    pub status: Status,
+    /// `None` means the shell had no icon for that key.
+    pub icons: HashMap<String, Option<Bitmap>>,
+    wanted: RefCell<HashSet<String>>,
+}
+
+impl Shared {
+    pub fn accent(&self) -> Rgba {
+        let (r, g, b) = self.config.theme.accent_rgb();
+        (r, g, b, 1.0)
+    }
+
+    /// Asks for an icon once; it arrives later as a message.
+    pub fn want_icon(&self, key: &str, sources: Vec<String>) {
+        if self.wanted.borrow_mut().insert(key.to_string()) {
+            self.loader.request(Request::Icon { key: key.to_string(), sources });
+        }
+    }
+}
+
+struct App {
+    control: HWND,
+    shared: Shared,
+    bars: Vec<Bar>,
+    launcher: Launcher,
+    flyout: Flyout,
+    menu: Menu,
+    /// When the card last closed. Clicking its button closes it first, by
+    /// taking the focus away, and must not open it again.
+    flyout_closed: std::time::Instant,
+    explorer: u32,
+    watcher: Option<taskbar::Watcher>,
+    /// Foreground window before the launcher or a bar click.
+    active: HWND,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+    static CONTROL: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
+    static SHELL_HOOK: Cell<u32> = const { Cell::new(0) };
+    static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
+}
+
+fn config_path() -> std::path::PathBuf {
+    files::home().join("config.toml")
+}
+
+fn load_config() -> Config {
+    let (config, problem) = Config::load(&config_path());
+    if let Some(p) = problem {
+        log::write(&format!("config.toml: {p}"));
+    }
+    config
+}
+
+pub fn run() -> Result<()> {
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        win::register(Some(window_proc))?;
+        // A real top-level window: message-only ones miss broadcasts.
+        let control = win::create(w!("appcustom control"), WS_EX_TOOLWINDOW, RECT::default())?;
+        CONTROL.set(control);
+        TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
+        SHELL_HOOK.set(RegisterWindowMessageW(w!("SHELLHOOK")));
+
+        let config = load_config();
+        let mut gfx = Gfx::new()?;
+        gfx.time_scale = config.motion.speed.duration();
+        let shared = Shared {
+            gfx,
+            config,
+            loader: Loader::new(control, MSG_REPLY, ICON_PX),
+            status: Status::new(control, MSG_AUDIO, MSG_NETWORK),
+            icons: HashMap::new(),
+            wanted: RefCell::default(),
+        };
+        let launcher = Launcher::new(&shared)?;
+        let flyout = Flyout::new(&shared)?;
+        let menu = Menu::new(&shared)?;
+        shared.loader.request(Request::Apps);
+        let mut app = App {
+            control,
+            shared,
+            bars: Vec::new(),
+            launcher,
+            flyout,
+            menu,
+            flyout_closed: std::time::Instant::now(),
+            explorer: 0,
+            watcher: None,
+            active: HWND::default(),
+        };
+
+        // The guard must exist before anything in Windows changes.
+        let target = control.0 as isize;
+        let ask = move |r| {
+            let msg = if r == guard::Request::Quit { WM_CLOSE } else { MSG_RELOAD };
+            let _ = PostMessageW(Some(HWND(target as *mut _)), msg, WPARAM(0), LPARAM(0));
+        };
+        if !guard::supervise(ask) {
+            log::write("guard could not start; leaving Windows untouched");
+            return Err(windows::core::Error::from_thread());
+        }
+        app.take_over();
+        app.build_bars();
+        APP.set(Some(app));
+
+        tray::start(control, MSG_TRAY);
+        let _ = RegisterShellHookWindow(control);
+        // Virtual desktop switches cloak and uncloak windows.
+        let _ = SetWinEventHook(
+            EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(on_cloak), 0, 0, WINEVENT_OUTOFCONTEXT,
+        );
+        keyboard::start(control, MSG_LAUNCHER);
+        mouse::start(control, MSG_MENU);
+        log::write("ready");
+
+        let mut msg = MSG::default();
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
+            let _ = TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    Ok(())
+}
+
+impl App {
+    fn take_over(&mut self) {
+        self.explorer = taskbar::explorer_pid();
+        match taskbar::hide() {
+            Ok(()) => self.watcher = taskbar::Watcher::new(),
+            Err(e) => log::write(&format!("native taskbar not hidden: {e}")),
+        }
+    }
+
+    fn build_bars(&mut self) {
+        self.bars.clear();
+        for m in monitors::all() {
+            let rule = self.shared.config.rule(&m.device_path, m.primary).clone();
+            log::write(&format!("bar on {} {:?} scale {}", m.device_path, m.rect, m.scale));
+            self.add_bar(m, rule);
+        }
+        self.preview();
+        self.refresh();
+        self.tick();
+    }
+
+    fn add_bar(&mut self, m: monitors::Monitor, rule: shell_core::config::BarRule) {
+        if rule.enabled {
+            match Bar::new(&self.shared, m, rule, MSG_APPBAR) {
+                Ok(b) => self.bars.push(b),
+                Err(e) => log::write(&format!("bar failed: {e}")),
+            }
+        }
+    }
+
+    fn refresh(&mut self) {
+        let list = apps::all();
+        for w in &list {
+            let mut sources = Vec::new();
+            if let Some(id) = &w.app_id {
+                sources.push(format!("{APPS_FOLDER}{id}"));
+            }
+            sources.push(w.exe.clone());
+            self.shared.want_icon(w.group(), sources);
+        }
+        let front = apps::foreground();
+        if list.iter().any(|w| w.hwnd == front) {
+            self.active = front;
+        } else if !self.is_ours(front) {
+            self.active = HWND::default();
+        }
+        let covered = apps::fullscreen_monitor();
+        if keyboard::set_enabled(covered.is_none() && self.shared.config.launcher.win_key) {
+            log::write(&format!("full screen: {}, foreground {}", covered.is_some(), win_hooks::class_name(front)));
+        }
+        mouse::set_enabled(covered.is_none() && self.shared.config.menu.enabled);
+        for b in &mut self.bars {
+            b.set_fullscreen(covered == Some(b.monitor.handle));
+            report(b.update(&self.shared, &list, self.active));
+        }
+    }
+
+    fn is_ours(&self, h: HWND) -> bool {
+        h == self.launcher.hwnd || h == self.flyout.hwnd || self.menu.owns(h) || self.bars.iter().any(|b| b.hwnd == h)
+    }
+
+    fn tick(&mut self) {
+        let (_, _, wait) = win::clock();
+        unsafe { SetTimer(Some(self.control), TIMER_CLOCK, wait, None) };
+        self.shared.status.poll_network();
+        for b in &mut self.bars {
+            report(b.paint_chrome(&self.shared));
+        }
+    }
+
+    fn status_changed(&mut self) {
+        for b in &mut self.bars {
+            report(b.update_status(&self.shared));
+        }
+        report(self.flyout.paint(&self.shared));
+    }
+
+    fn close_card(&mut self) {
+        if self.flyout.open.is_some() {
+            self.flyout_closed = std::time::Instant::now();
+        }
+        for b in &mut self.bars {
+            b.pinned = false;
+        }
+        report(self.flyout.hide(&self.shared));
+    }
+
+    fn open_card(&mut self, card: Card, x: i32, bar: HWND) {
+        let just_closed = self.flyout_closed.elapsed().as_millis() < 250;
+        if self.flyout.open.is_some() || just_closed {
+            return self.close_card();
+        }
+        if card == Card::Tray {
+            tray::reload_promoted();
+        }
+        if let Some(b) = self.bars.iter_mut().find(|b| b.hwnd == bar) {
+            b.pinned = true;
+            report(self.flyout.show(&self.shared, card, x, b.top(), b.monitor.rect, b.monitor.scale));
+        }
+    }
+
+    /// One wheel notch is 120 units and changes the volume by 2 points.
+    fn scroll_volume(&self, delta: i32) {
+        if let (Some(a), Some(v)) = (&self.shared.status.audio, self.shared.status.volume) {
+            a.set_level(v.level + delta as f32 / 120.0 * 0.02);
+        }
+    }
+
+    fn replies(&mut self) {
+        let mut icons = false;
+        while let Ok(r) = self.shared.loader.rx.try_recv() {
+            match r {
+                Reply::Icon { key, size, pixels } => {
+                    let bmp = (!pixels.is_empty()).then(|| self.shared.gfx.bitmap(&pixels, size, size).ok()).flatten();
+                    self.shared.icons.insert(key, bmp);
+                    icons = true;
+                }
+                Reply::Apps(list) => report(self.launcher.set_apps(&self.shared, list)),
+            }
+        }
+        if icons {
+            for b in &mut self.bars {
+                report(b.draw_icons(&self.shared));
+            }
+            if self.launcher.open {
+                report(self.launcher.paint(&self.shared));
+            }
+        }
+    }
+
+    fn toggle_launcher(&mut self) {
+        report(if self.launcher.open {
+            self.launcher.hide(&self.shared)
+        } else {
+            self.launcher.show(&self.shared)
+        });
+    }
+
+    fn click(&mut self, c: Click, bar: HWND) {
+        match c {
+            Click::Status { zone, x } => match zone {
+                Zone::Volume => self.open_card(Card::Volume, x, bar),
+                Zone::More => self.open_card(Card::Tray, x, bar),
+                // Windows' own list of networks.
+                Zone::Network => launcher::open("ms-availablenetworks:".into()),
+                Zone::Tray(_) => {}
+            },
+            Click::Launcher => self.toggle_launcher(),
+            Click::Group(list) => {
+                let list: Vec<HWND> = list.into_iter().filter(|h| apps::exists(*h)).collect();
+                let front = apps::foreground();
+                match list.iter().position(|h| *h == front) {
+                    Some(_) if list.len() == 1 => apps::minimize(front),
+                    // Windows are listed most recent first, so the last one is
+                    // the one that has waited longest.
+                    Some(_) => apps::activate(list[list.len() - 1]),
+                    None => {
+                        if let Some(h) = list.first() {
+                            apps::activate(*h);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Applies the settings file. Only bars whose own rule changed are built
+    /// again, so dragging a slider in the studio stays smooth.
+    fn reload(&mut self) {
+        let config = load_config();
+        self.shared.gfx.time_scale = config.motion.speed.duration();
+        let theme_changed = config.theme != self.shared.config.theme;
+        self.shared.config = config;
+        if theme_changed {
+            self.launcher.invalidate();
+        }
+
+        let mut bars = std::mem::take(&mut self.bars);
+        for m in monitors::all() {
+            let rule = self.shared.config.rule(&m.device_path, m.primary).clone();
+            let old = bars.iter().position(|b| b.monitor.handle == m.handle).map(|i| bars.remove(i));
+            match old {
+                Some(mut b) if *b.rule() == rule => {
+                    if theme_changed {
+                        report(b.repaint(&self.shared));
+                    }
+                    self.bars.push(b);
+                }
+                old => {
+                    // Its reserved space has to be free before the new one asks.
+                    drop(old);
+                    self.add_bar(m, rule);
+                }
+            }
+        }
+        drop(bars);
+        self.preview();
+        self.refresh();
+    }
+
+    /// While the studio is open every bar stays in view.
+    fn preview(&mut self) {
+        let on = win_hooks::signal::studio_running();
+        for b in &mut self.bars {
+            report(b.set_preview(&self.shared, on));
+        }
+    }
+
+    fn command(&mut self, c: Command) {
+        match c {
+            Command::Restore => {
+                let _ = unsafe { PostMessageW(Some(self.control), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+            }
+            Command::Reload => self.reload(),
+            Command::Speed(speed) => {
+                self.change_config(|c| c.motion.speed = speed);
+            }
+            Command::Config => {
+                let studio = std::env::current_exe().map(|p| p.with_file_name("appcustom-studio.exe"));
+                let target = studio.ok().filter(|p| p.exists()).unwrap_or_else(config_path);
+                launcher::open(target.to_string_lossy().into_owned());
+            }
+            Command::Lock => {
+                let _ = unsafe { LockWorkStation() };
+            }
+        }
+    }
+
+    fn control_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM) {
+        match msg {
+            MSG_LAUNCHER => self.toggle_launcher(),
+            MSG_REPLY => self.replies(),
+            MSG_DEACTIVATED if wp.0 as isize == self.launcher.hwnd.0 as isize => {
+                report(self.launcher.hide(&self.shared))
+            }
+            MSG_DEACTIVATED if wp.0 as isize == self.menu.main_window().0 as isize => {
+                report(self.menu.hide(&self.shared))
+            }
+            MSG_DEACTIVATED => self.close_card(),
+            MSG_MENU => report(self.menu.show(&self.shared, mouse::unpack(lp))),
+            MSG_AUDIO => {
+                if self.shared.status.update_volume(wp.0 == 1) {
+                    self.status_changed();
+                }
+            }
+            MSG_NETWORK => {
+                if self.shared.status.update_network() {
+                    self.status_changed();
+                }
+            }
+            MSG_RELOAD => self.reload(),
+            MSG_TRAY => unsafe {
+                SetTimer(Some(self.control), TIMER_TRAY, 80, None);
+            },
+            MSG_WINDOWS => unsafe {
+                SetTimer(Some(self.control), TIMER_WINDOWS, 60, None);
+            },
+            WM_DISPLAYCHANGE => unsafe {
+                // Displays settle one by one; wait for the last change.
+                SetTimer(Some(self.control), TIMER_REBUILD, 700, None);
+            },
+            WM_TIMER => {
+                let _ = unsafe { KillTimer(Some(self.control), wp.0) };
+                match wp.0 {
+                    TIMER_CLOCK => {
+                        self.tick();
+                        keyboard::renew();
+                        mouse::renew();
+                        // In case the studio closed without saying so.
+                        self.preview();
+                    }
+                    TIMER_WINDOWS => self.refresh(),
+                    TIMER_TRAY => {
+                        self.shared.status.update_tray(&self.shared.gfx);
+                        self.status_changed();
+                    }
+                    TIMER_REBUILD => {
+                        self.watcher = None;
+                        self.take_over();
+                        self.build_bars();
+                    }
+                    _ => {}
+                }
+            }
+            // We send this message too, to make programs add their icons.
+            m if m == TASKBAR_CREATED.get() && taskbar::explorer_pid() != self.explorer => {
+                log::write("Explorer restarted");
+                unsafe { SetTimer(Some(self.control), TIMER_REBUILD, 300, None) };
+            }
+            _ => {}
+        }
+    }
+
+    fn message(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
+        let (x, y) = (lp.0 as i16 as i32, (lp.0 >> 16) as i16 as i32);
+        if hwnd == self.control {
+            return self.control_message(msg, wp, lp);
+        }
+        if hwnd == self.launcher.hwnd {
+            let l = &mut self.launcher;
+            let s = &self.shared;
+            let chosen = match msg {
+                WM_KEYDOWN => l.key(s, wp.0 as u16),
+                WM_CHAR => l.char(s, wp.0 as u16).map(|_| None),
+                WM_MOUSEMOVE => l.mouse(s, x, y).map(|_| None),
+                WM_LBUTTONUP => l.click(s, x, y),
+                WM_CLOSE => l.hide(s).map(|_| None),
+                WM_TIMER => {
+                    let _ = unsafe { KillTimer(Some(hwnd), wp.0) };
+                    if !l.open {
+                        win::show(hwnd, false);
+                    }
+                    Ok(None)
+                }
+                _ => Ok(None),
+            };
+            match chosen {
+                Ok(Some(c)) => self.command(c),
+                Ok(None) => {}
+                Err(e) => report(Err(e)),
+            }
+            return;
+        }
+        if self.menu.owns(hwnd) {
+            return self.menu_message(hwnd, msg, wp, x, y);
+        }
+        if hwnd == self.flyout.hwnd {
+            return self.card_message(msg, wp, lp, x, y);
+        }
+        if let Some(b) = self.bars.iter().find(|b| b.sensor == Some(hwnd)) {
+            if msg == WM_MOUSEMOVE {
+                b.sensor_touched();
+            }
+            return;
+        }
+        let Some(b) = self.bars.iter_mut().find(|b| b.hwnd == hwnd) else { return };
+        let s = &self.shared;
+        match msg {
+            WM_MOUSEMOVE => {
+                track_leave(hwnd);
+                report(b.mouse(s, Some((x, y))));
+            }
+            WM_MOUSELEAVE => report(b.mouse(s, None)),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
+                if let Some(Zone::Tray(id)) = b.zone_at(x, y) {
+                    return tray_click(id, msg);
+                }
+                match msg {
+                    WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => b.press(x, y),
+                    WM_LBUTTONUP => {
+                        if let Some(c) = b.release(x, y) {
+                            self.click(c, hwnd);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            WM_MOUSEWHEEL => {
+                // Wheel positions are in screen pixels.
+                let mut p = windows::Win32::Foundation::POINT { x, y };
+                let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut p) };
+                if b.zone_at(p.x, p.y) == Some(Zone::Volume) {
+                    self.scroll_volume((wp.0 >> 16) as i16 as i32);
+                }
+            }
+            WM_TIMER => report(b.timer(s, wp.0)),
+            MSG_APPBAR if wp.0 as u32 == ABN_FULLSCREENAPP => unsafe {
+                SetTimer(Some(self.control), TIMER_WINDOWS, 60, None);
+            },
+            _ => {}
+        }
+    }
+}
+
+impl App {
+    fn menu_message(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, x: i32, y: i32) {
+        let (m, s) = (&mut self.menu, &self.shared);
+        let chosen = match msg {
+            WM_MOUSEMOVE => m.mouse(s, hwnd, x, y).map(|_| None),
+            // Either button works, as in any Windows menu.
+            WM_LBUTTONUP | WM_RBUTTONUP => Ok(m.click(s, hwnd, x, y)),
+            WM_KEYDOWN => m.key(s, wp.0 as u16),
+            WM_CLOSE => m.hide(s).map(|_| None),
+            WM_TIMER => {
+                let _ = unsafe { KillTimer(Some(hwnd), wp.0) };
+                m.timer(hwnd);
+                Ok(None)
+            }
+            _ => Ok(None),
+        };
+        match chosen {
+            Ok(Some(action)) => self.menu_action(action),
+            Ok(None) => {}
+            Err(e) => report(Err(e)),
+        }
+    }
+
+    fn menu_action(&mut self, action: Action) {
+        let at = self.menu.at;
+        match action {
+            Action::NewFolder => create_item(|dir| desktop::new_folder(dir, win::tr("Nueva carpeta", "New folder"))),
+            Action::NewText => {
+                create_item(|dir| desktop::new_text_file(dir, win::tr("Nuevo documento de texto", "New text document")))
+            }
+            Action::Paste => {
+                std::thread::spawn(|| report(desktop::paste()));
+            }
+            Action::Terminal => {
+                // Windows Terminal, or plain PowerShell where it is missing.
+                let local = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from).unwrap_or_default();
+                let wt = local.join("Microsoft\\WindowsApps\\wt.exe");
+                let folder = desktop::folder();
+                if wt.symlink_metadata().is_ok() {
+                    launcher::open_with(wt.to_string_lossy().into_owned(), "-d .".into(), folder);
+                } else {
+                    launcher::open_with("powershell.exe".into(), String::new(), folder);
+                }
+            }
+            Action::Refresh => desktop::refresh(),
+            Action::ToggleIcons => desktop::toggle_icons(),
+            Action::Display => launcher::open("ms-settings:display".into()),
+            Action::Wallpaper => launcher::open("ms-settings:personalization-background".into()),
+            Action::ToggleAutoHide => {
+                if let Some(m) = monitors::at(at) {
+                    let mut rule = self.shared.config.rule(&m.device_path, m.primary).clone();
+                    rule.auto_hide = !rule.auto_hide;
+                    let id = monitors::rule_id(&m.device_path, &monitors::all());
+                    self.change_config(|c| c.set_rule(&m.device_path, m.primary, &id, rule));
+                }
+            }
+            Action::ToggleGlass => self.change_config(|c| c.theme.glass = !c.theme.glass),
+            Action::Studio => self.command(Command::Config),
+            Action::Run(c) => launcher::open_with(c.run, c.args, desktop::folder()),
+            Action::NativeMenu => desktop::native_menu(at),
+        }
+    }
+
+    fn change_config(&mut self, change: impl FnOnce(&mut Config)) {
+        let mut config = self.shared.config.clone();
+        change(&mut config);
+        match config.save(&config_path()) {
+            Ok(()) => self.reload(),
+            Err(e) => log::write(&format!("could not save the settings: {e}")),
+        }
+    }
+
+    fn card_message(&mut self, msg: u32, wp: WPARAM, lp: LPARAM, x: i32, y: i32) {
+        let (f, s) = (&mut self.flyout, &self.shared);
+        match msg {
+            WM_MOUSEMOVE => {
+                track_leave(f.hwnd);
+                report(f.mouse(s, Some((x, y))));
+            }
+            WM_MOUSELEAVE => report(f.mouse(s, None)),
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
+                if let Some(id) = f.icon_at(s, x, y) {
+                    tray_click(id, msg);
+                    if matches!(msg, WM_LBUTTONUP | WM_RBUTTONUP) {
+                        self.close_card();
+                    }
+                    return;
+                }
+                match msg {
+                    WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => report(f.press(s, x, y)),
+                    WM_LBUTTONUP => {
+                        if f.click(s, x, y) == Some(Hit::SoundSettings) {
+                            self.close_card();
+                            launcher::open("ms-settings:sound".into());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            WM_MOUSEWHEEL if f.open == Some(Card::Volume) => self.scroll_volume((wp.0 >> 16) as i16 as i32),
+            // Escape
+            WM_KEYDOWN if wp.0 == 0x1B => self.close_card(),
+            WM_CLOSE => self.close_card(),
+            WM_TIMER => {
+                let _ = unsafe { KillTimer(Some(f.hwnd), wp.0) };
+                if f.open.is_none() {
+                    win::show(f.hwnd, false);
+                }
+            }
+            _ => {}
+        }
+        let _ = lp;
+    }
+}
+
+/// Off the main thread: a desktop on OneDrive or a network can be slow.
+fn create_item(make: impl FnOnce(&std::path::Path) -> std::io::Result<std::path::PathBuf> + Send + 'static) {
+    std::thread::spawn(move || {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let Some(dir) = desktop::folder() else { return };
+        match make(&dir) {
+            Ok(path) => report(desktop::rename(&path)),
+            Err(e) => log::write(&format!("could not create an item on the desktop: {e}")),
+        }
+    });
+}
+
+fn track_leave(hwnd: HWND) {
+    let mut t = TRACKMOUSEEVENT {
+        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    let _ = unsafe { TrackMouseEvent(&mut t) };
+}
+
+fn tray_click(id: u64, msg: u32) {
+    let button = match msg {
+        WM_LBUTTONDOWN => tray::Button::LeftDown,
+        WM_LBUTTONDBLCLK => tray::Button::LeftDouble,
+        WM_LBUTTONUP => tray::Button::LeftUp,
+        WM_RBUTTONDOWN => tray::Button::RightDown,
+        _ => tray::Button::RightUp,
+    };
+    tray::click(id, button, win::cursor());
+}
+
+/// A failed frame is logged, never fatal.
+fn report(r: Result<()>) {
+    if let Err(e) = r {
+        log::write(&format!("ui: {e}"));
+    }
+}
+
+unsafe extern "system" fn on_cloak(_: HWINEVENTHOOK, _: u32, _: HWND, object: i32, _: i32, _: u32, _: u32) {
+    if object == OBJID_WINDOW.0 {
+        let _ = unsafe { PostMessageW(Some(CONTROL.get()), MSG_WINDOWS, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+fn shut_down() {
+    // Take the app out first: destroying windows sends messages back to us.
+    let app = APP.with(|a| a.try_borrow_mut().ok().and_then(|mut a| a.take()));
+    if let Some(mut app) = app {
+        tray::stop();
+        app.watcher = None;
+        app.bars.clear();
+        let restored = taskbar::restore();
+        log::write(&format!("quit, restored: {restored}"));
+    }
+}
+
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let control = CONTROL.get();
+    match msg {
+        WM_CLOSE if hwnd == control => {
+            shut_down();
+            unsafe { PostQuitMessage(0) };
+            return LRESULT(0);
+        }
+        WM_ENDSESSION if hwnd == control && wp.0 != 0 => {
+            shut_down();
+            return LRESULT(0);
+        }
+        // Sent while we are inside another handler, so it has to wait.
+        WM_ACTIVATE if wp.0 as u32 & 0xFFFF == WA_INACTIVE => {
+            let _ = unsafe { PostMessageW(Some(control), MSG_DEACTIVATED, WPARAM(hwnd.0 as usize), LPARAM(0)) };
+        }
+        WM_MOUSEACTIVATE if hwnd != control => {
+            let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+            if ex & WS_EX_NOACTIVATE.0 != 0 {
+                return LRESULT(MA_NOACTIVATE as isize);
+            }
+        }
+        m if hwnd == control && m != 0 && m == SHELL_HOOK.get() => {
+            let _ = unsafe { PostMessageW(Some(control), MSG_WINDOWS, WPARAM(0), LPARAM(0)) };
+            return LRESULT(0);
+        }
+        _ => {}
+    }
+
+    let ours = matches!(
+        msg,
+        WM_KEYDOWN | WM_CHAR | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CLOSE | WM_TIMER
+            | WM_DISPLAYCHANGE | MSG_LAUNCHER | MSG_REPLY | MSG_APPBAR | MSG_DEACTIVATED | MSG_WINDOWS
+            | MSG_AUDIO | MSG_NETWORK | MSG_TRAY | MSG_RELOAD | MSG_MENU | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MOUSEWHEEL
+    ) || (msg != 0 && msg == TASKBAR_CREATED.get());
+    if ours {
+        let busy = APP.with(|a| match a.try_borrow_mut() {
+            Ok(mut a) => {
+                if let Some(app) = a.as_mut() {
+                    app.message(hwnd, msg, wp, lp);
+                }
+                false
+            }
+            Err(_) => true,
+        });
+        // Arrived while another handler was running: try again afterwards.
+        if busy {
+            let _ = unsafe { PostMessageW(Some(hwnd), msg, wp, lp) };
+        }
+        return LRESULT(0);
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}

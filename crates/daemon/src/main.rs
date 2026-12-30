@@ -1,0 +1,44 @@
+#![windows_subsystem = "windows"]
+
+mod app;
+mod bar;
+mod flyout;
+mod guard;
+mod launcher;
+mod log;
+mod menu;
+mod status;
+mod win;
+
+use win_hooks::{signal::Presence, taskbar};
+use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
+
+fn main() {
+    std::panic::set_hook(Box::new(|p| log::write(&format!("PANIC {p}"))));
+    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        ["--guard", pid] => guard::run(pid.parse().unwrap_or(0)),
+        // Works with or without a running daemon, even a frozen one.
+        ["--restore"] | ["--quit"] => guard::stop_everything(),
+        [] => run(),
+        _ => std::process::exit(2),
+    }
+}
+
+fn run() {
+    let Some(_presence) = Presence::daemon() else { return };
+    log::start();
+    // A leftover journal means the last run was cut short: start from a clean
+    // Windows so the original state is never lost.
+    if shell_core::journal::Journal::read().is_some() {
+        log::write("previous run did not finish cleanly, restoring first");
+        taskbar::restore();
+    }
+    if let Err(e) = app::run() {
+        log::write(&format!("fatal: {e}"));
+        taskbar::restore();
+        std::process::exit(1);
+    }
+}

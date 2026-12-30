@@ -1,0 +1,399 @@
+//! Drawing and animation on top of Windows.UI.Composition and Direct2D.
+//!
+//! Animations run inside the Windows compositor, not in this process, so an
+//! idle bar executes no code at all.
+
+pub mod icons;
+
+use windows::{
+    core::{h, w, Interface, Result},
+    Foundation::{Size, TimeSpan},
+    Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat},
+    System::DispatcherQueueController,
+    UI::{
+        Color,
+        Composition::{Desktop::DesktopWindowTarget, *},
+    },
+    Win32::{
+        Foundation::{HMODULE, HWND, POINT},
+        Graphics::{
+            Direct2D::{Common::*, *},
+            Direct3D::{D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP},
+            Direct3D11::{
+                D3D11CreateDevice, ID3D11Device, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                D3D11_CREATE_DEVICE_SINGLETHREADED, D3D11_SDK_VERSION,
+            },
+            DirectWrite::*,
+            Dwm::{DwmSetWindowAttribute, DWMWA_USE_HOSTBACKDROPBRUSH},
+            Dxgi::{Common::DXGI_FORMAT_B8G8R8A8_UNORM, IDXGIDevice},
+        },
+        System::WinRT::{
+            Composition::*, CreateDispatcherQueueController, DispatcherQueueOptions, DQTAT_COM_NONE,
+            DQTYPE_THREAD_CURRENT,
+        },
+    },
+};
+use windows_numerics::{Matrix3x2, Vector2, Vector3};
+
+pub use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1 as Bitmap;
+pub use windows::UI::Composition::{ContainerVisual, SpriteVisual};
+
+pub type Rgba = (f32, f32, f32, f32);
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
+    }
+    fn d2d(&self) -> D2D_RECT_F {
+        D2D_RECT_F { left: self.x, top: self.y, right: self.x + self.w, bottom: self.y + self.h }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Align {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy)]
+pub struct Font {
+    pub size: f32,
+    pub semibold: bool,
+    pub align: Align,
+}
+
+pub struct Gfx {
+    compositor: Compositor,
+    device: CompositionGraphicsDevice,
+    d2d: ID2D1DeviceContext,
+    dwrite: IDWriteFactory,
+    /// Multiplies animation durations; 0 applies changes at once.
+    pub time_scale: f32,
+    _queue: DispatcherQueueController,
+}
+
+/// A window's visual tree. Dropping it blanks the window.
+pub struct Scene {
+    _target: DesktopWindowTarget,
+    pub root: ContainerVisual,
+}
+
+/// A sprite showing a bitmap surface that can be redrawn.
+pub struct Layer {
+    pub visual: SpriteVisual,
+    surface: CompositionDrawingSurface,
+    scale: f32,
+}
+
+impl Gfx {
+    /// The calling thread must have COM initialised and pump messages.
+    pub fn new() -> Result<Self> {
+        unsafe {
+            let queue = CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_NONE,
+            })?;
+            let compositor = Compositor::new()?;
+            let d3d = d3d_device(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| d3d_device(D3D_DRIVER_TYPE_WARP))?;
+            let d2d_device = D2D1CreateDevice(&d3d.cast::<IDXGIDevice>()?, None)?;
+            let d2d = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
+            let device = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&d2d_device)?;
+            let dwrite = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+            Ok(Self { compositor, device, d2d, dwrite, time_scale: 1.0, _queue: queue })
+        }
+    }
+
+    pub fn scene(&self, hwnd: HWND) -> Result<Scene> {
+        let on = 1i32;
+        unsafe {
+            let _ = DwmSetWindowAttribute(hwnd, DWMWA_USE_HOSTBACKDROPBRUSH, &on as *const _ as *const _, 4);
+            let target = self.compositor.cast::<ICompositorDesktopInterop>()?.CreateDesktopWindowTarget(hwnd, true)?;
+            let root = self.compositor.CreateContainerVisual()?;
+            target.SetRoot(&root)?;
+            Ok(Scene { _target: target, root })
+        }
+    }
+
+    pub fn container(&self) -> Result<ContainerVisual> {
+        self.compositor.CreateContainerVisual()
+    }
+
+    /// Blurred view of whatever is behind the window.
+    pub fn glass(&self) -> Result<SpriteVisual> {
+        let v = self.compositor.CreateSpriteVisual()?;
+        v.SetBrush(&self.compositor.CreateHostBackdropBrush()?)?;
+        Ok(v)
+    }
+
+    pub fn solid(&self, (r, g, b, a): Rgba) -> Result<SpriteVisual> {
+        let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let v = self.compositor.CreateSpriteVisual()?;
+        v.SetBrush(&self.compositor.CreateColorBrushWithColor(Color { A: c(a), R: c(r), G: c(g), B: c(b) })?)?;
+        Ok(v)
+    }
+
+    pub fn round_clip(&self, v: &ContainerVisual, w: f32, h: f32, radius: f32) -> Result<()> {
+        let r = Vector2 { X: radius, Y: radius };
+        v.SetClip(&self.compositor.CreateRectangleClipWithSidesAndRadius(0.0, 0.0, w, h, r, r, r, r)?)
+    }
+
+    /// `w` and `h` are in 96-dpi units; `scale` converts them to pixels.
+    pub fn layer(&self, w: f32, h: f32, scale: f32) -> Result<Layer> {
+        let (w, h) = ((w * scale).ceil().max(1.0), (h * scale).ceil().max(1.0));
+        let surface = self.device.CreateDrawingSurface(
+            Size { Width: w, Height: h },
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            DirectXAlphaMode::Premultiplied,
+        )?;
+        let visual = self.compositor.CreateSpriteVisual()?;
+        visual.SetSize(Vector2 { X: w, Y: h })?;
+        visual.SetBrush(&self.compositor.CreateSurfaceBrushWithSurface(&surface)?)?;
+        Ok(Layer { visual, surface, scale })
+    }
+
+    pub fn draw(&self, layer: &Layer, f: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
+        unsafe {
+            let target: ICompositionDrawingSurfaceInterop = layer.surface.cast()?;
+            let mut at = POINT::default();
+            let ctx: ID2D1DeviceContext = target.BeginDraw(None, &mut at)?;
+            ctx.SetTransform(&Matrix3x2 {
+                M11: layer.scale,
+                M12: 0.0,
+                M21: 0.0,
+                M22: layer.scale,
+                M31: at.x as f32,
+                M32: at.y as f32,
+            });
+            ctx.Clear(Some(&D2D1_COLOR_F::default()));
+            ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let drawn = f(&Canvas { ctx: &ctx, dwrite: &self.dwrite });
+            target.EndDraw()?;
+            drawn
+        }
+    }
+
+    /// `pixels` is premultiplied BGRA, top row first.
+    pub fn bitmap(&self, pixels: &[u8], width: u32, height: u32) -> Result<Bitmap> {
+        assert_eq!(pixels.len(), (width * height * 4) as usize);
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            ..Default::default()
+        };
+        unsafe {
+            self.d2d.CreateBitmap(D2D_SIZE_U { width, height }, Some(pixels.as_ptr() as *const _), width * 4, &props)
+        }
+    }
+
+    pub fn text_width(&self, text: &str, font: Font) -> f32 {
+        let run = || unsafe {
+            let utf16: Vec<u16> = text.encode_utf16().collect();
+            let layout = self.dwrite.CreateTextLayout(&utf16, &format(&self.dwrite, font)?, 10_000.0, 100.0)?;
+            let mut m = DWRITE_TEXT_METRICS::default();
+            layout.GetMetrics(&mut m)?;
+            Result::Ok(m.widthIncludingTrailingWhitespace)
+        };
+        run().unwrap_or(0.0)
+    }
+
+    /// Scales a delay that has to match an animation.
+    pub fn after(&self, ms: u32) -> u32 {
+        ((ms as f32 * self.time_scale) as u32).max(1)
+    }
+
+    pub fn spring_scale(&self, v: &impl Interface, to: f32) -> Result<()> {
+        if self.time_scale == 0.0 {
+            return set_scale(v, to);
+        }
+        let v = &v.cast()?;
+        self.spring(v, h!("Scale.X"), to, 0.6, 45)?;
+        self.spring(v, h!("Scale.Y"), to, 0.6, 45)
+    }
+
+    pub fn spring_offset(&self, v: &impl Interface, x: f32, y: f32) -> Result<()> {
+        if self.time_scale == 0.0 {
+            return place(v, x, y);
+        }
+        let v = &v.cast()?;
+        self.spring(v, h!("Offset.X"), x, 0.86, 48)?;
+        self.spring(v, h!("Offset.Y"), y, 0.86, 48)
+    }
+
+    // One axis at a time: windows-rs can box an f32 but not a Vector3.
+    fn spring(&self, v: &Visual, prop: &windows::core::HSTRING, to: f32, damping: f32, ms: i64) -> Result<()> {
+        use windows::Foundation::{IReference, PropertyValue};
+        let a = self.compositor.CreateSpringScalarAnimation()?;
+        a.SetFinalValue(&PropertyValue::CreateSingle(to)?.cast::<IReference<f32>>()?)?;
+        a.SetDampingRatio(damping)?;
+        a.SetPeriod(self.millis(ms))?;
+        v.StartAnimation(prop, &a)
+    }
+    pub fn fade(&self, v: &impl Interface, to: f32, ms: i64) -> Result<()> {
+        let v: Visual = v.cast()?;
+        if self.time_scale == 0.0 {
+            v.StopAnimation(h!("Opacity"))?;
+            return v.SetOpacity(to);
+        }
+        let a = self.compositor.CreateScalarKeyFrameAnimation()?;
+        a.InsertKeyFrame(1.0, to)?;
+        a.SetDuration(self.millis(ms))?;
+        v.StartAnimation(h!("Opacity"), &a)
+    }
+
+    fn millis(&self, ms: i64) -> TimeSpan {
+        TimeSpan { Duration: (ms as f32 * 10_000.0 * self.time_scale) as i64 }
+    }
+}
+
+/// Moves without animating, cancelling any animation in progress.
+pub fn place(v: &impl Interface, x: f32, y: f32) -> Result<()> {
+    let v: Visual = v.cast()?;
+    v.StopAnimation(h!("Offset.X"))?;
+    v.StopAnimation(h!("Offset.Y"))?;
+    v.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 })
+}
+
+pub fn set_scale(v: &impl Interface, s: f32) -> Result<()> {
+    let v: Visual = v.cast()?;
+    v.StopAnimation(h!("Scale.X"))?;
+    v.StopAnimation(h!("Scale.Y"))?;
+    v.SetScale(Vector3 { X: s, Y: s, Z: 1.0 })
+}
+
+pub fn resize(v: &impl Interface, w: f32, h: f32) -> Result<()> {
+    let v: Visual = v.cast()?;
+    v.SetSize(Vector2 { X: w, Y: h })
+}
+
+pub fn center(v: &impl Interface, x: f32, y: f32) -> Result<()> {
+    let v: Visual = v.cast()?;
+    v.SetCenterPoint(Vector3 { X: x, Y: y, Z: 0.0 })
+}
+
+/// Adds `child` in front of the existing children.
+pub fn push(parent: &ContainerVisual, child: &impl Interface) -> Result<()> {
+    parent.Children()?.InsertAtTop(&child.cast::<Visual>()?)
+}
+
+unsafe fn d3d_device(kind: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
+    let mut device = None;
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            kind,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?
+    };
+    Ok(device.expect("D3D11CreateDevice succeeded"))
+}
+
+unsafe fn format(dwrite: &IDWriteFactory, font: Font) -> Result<IDWriteTextFormat> {
+    unsafe { format_in(dwrite, w!("Segoe UI Variable Text"), font) }
+}
+
+unsafe fn format_in(dwrite: &IDWriteFactory, family: windows::core::PCWSTR, font: Font) -> Result<IDWriteTextFormat> {
+    unsafe {
+        let f = dwrite.CreateTextFormat(
+            family,
+            None,
+            if font.semibold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_NORMAL },
+            DWRITE_FONT_STYLE_NORMAL,
+            DWRITE_FONT_STRETCH_NORMAL,
+            font.size,
+            w!(""),
+        )?;
+        f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
+        f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
+        f.SetTextAlignment(match font.align {
+            Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
+            Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
+            Align::Right => DWRITE_TEXT_ALIGNMENT_TRAILING,
+        })?;
+        let sign = dwrite.CreateEllipsisTrimmingSign(&f)?;
+        f.SetTrimming(
+            &DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() },
+            &sign,
+        )?;
+        Ok(f)
+    }
+}
+
+/// Immediate drawing in 96-dpi units.
+pub struct Canvas<'a> {
+    ctx: &'a ID2D1DeviceContext,
+    dwrite: &'a IDWriteFactory,
+}
+
+impl Canvas<'_> {
+    fn brush(&self, (r, g, b, a): Rgba) -> Result<ID2D1SolidColorBrush> {
+        unsafe { self.ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None) }
+    }
+
+    pub fn fill(&self, r: Rect, radius: f32, color: Rgba) -> Result<()> {
+        let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
+        unsafe { self.ctx.FillRoundedRectangle(&rr, &self.brush(color)?) };
+        Ok(())
+    }
+
+    /// One-unit line just inside `r`.
+    pub fn stroke(&self, r: Rect, radius: f32, color: Rgba) -> Result<()> {
+        let inner = Rect::new(r.x + 0.5, r.y + 0.5, r.w - 1.0, r.h - 1.0);
+        let rr = D2D1_ROUNDED_RECT { rect: inner.d2d(), radiusX: radius, radiusY: radius };
+        unsafe { self.ctx.DrawRoundedRectangle(&rr, &self.brush(color)?, 1.0, None) };
+        Ok(())
+    }
+
+    pub fn image(&self, bmp: &Bitmap, r: Rect) {
+        unsafe {
+            self.ctx.DrawBitmap(bmp, Some(&r.d2d()), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None)
+        };
+    }
+
+    pub fn text(&self, text: &str, r: Rect, font: Font, color: Rgba) -> Result<()> {
+        self.draw_text(text, unsafe { format(self.dwrite, font)? }, r, color)
+    }
+
+    /// A character of the Windows 11 icon font.
+    pub fn symbol(&self, c: char, r: Rect, font: Font, color: Rgba) -> Result<()> {
+        let format = unsafe { format_in(self.dwrite, w!("Segoe Fluent Icons"), font)? };
+        self.draw_text(c.encode_utf8(&mut [0; 4]), format, r, color)
+    }
+
+    fn draw_text(&self, text: &str, format: IDWriteTextFormat, r: Rect, color: Rgba) -> Result<()> {
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        unsafe {
+            self.ctx.DrawText(
+                &utf16,
+                &format,
+                &r.d2d(),
+                &self.brush(color)?,
+                D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                DWRITE_MEASURING_MODE_NATURAL,
+            )
+        };
+        Ok(())
+    }
+}

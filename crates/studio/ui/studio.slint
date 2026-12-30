@@ -1,0 +1,447 @@
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { Cfg, Ink, MonitorInfo, Preset, Label, Hint, Glyph, Card, Toggle, Row, Slider, Segmented, Action, Preview } from "widgets.slint";
+
+export { Cfg, MonitorInfo, Preset }
+
+component NavItem inherits Rectangle {
+    in property <string> icon;
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    height: 40px;
+    border-radius: 11px;
+    background: root.selected ? #ffffff1a : (touch.has-hover ? Ink.hover : transparent);
+    animate background { duration: 120ms; }
+    HorizontalLayout {
+        padding-left: 12px;
+        spacing: 12px;
+        Glyph {
+            width: 20px;
+            text: root.icon;
+            font-size: 16px;
+            color: root.selected ? Cfg.accent : Ink.dim;
+        }
+        Label {
+            text: root.text;
+            color: root.selected ? Ink.text : Ink.dim;
+        }
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component PresetCard inherits Rectangle {
+    in property <Preset> preset;
+    in property <bool> selected;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.preset.name;
+    height: 132px;
+    border-radius: 16px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Cfg.accent : (touch.has-hover ? #ffffff40 : Ink.line);
+    background: Ink.panel;
+    animate border-color { duration: 120ms; }
+    Rectangle {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        height: 78px;
+        border-radius: 10px;
+        clip: true;
+        background: @linear-gradient(125deg, #1c2747 0%, #4a2f6b 45%, #a3496b 78%, #e08a5b 100%);
+        Rectangle {
+            width: parent.width - 36px;
+            height: 32px;
+            y: parent.height - 42px;
+            border-radius: min(root.preset.radius * 0.6px, 16px);
+            border-width: 1px;
+            border-color: #ffffff24;
+            background: root.preset.glass ? black.with-alpha(root.preset.tint) : black;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 9px;
+                for i in 4: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 15px;
+                        height: 15px;
+                        border-radius: 4px;
+                        background: i == 0 ? root.preset.accent : #ffffffb0;
+                    }
+                }
+            }
+        }
+    }
+    Label {
+        x: 14px;
+        y: 95px;
+        height: 28px;
+        width: parent.width - 28px;
+        overflow: elide;
+        text: root.preset.name;
+        font-size: 13px;
+    }
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Page inherits ScrollView {
+    in property <string> title;
+    in property <bool> preview: true;
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, inner.preferred-height);
+    inner := VerticalLayout {
+        width: root.visible-width;
+        padding: 28px;
+        padding-top: 24px;
+        spacing: 18px;
+        alignment: start;
+        Text {
+            text: root.title;
+            color: Ink.text;
+            font-size: 26px;
+            font-weight: 600;
+        }
+        if root.preview: Preview { }
+        @children
+    }
+}
+
+export component Studio inherits Window {
+    title: "appcustom Studio";
+    preferred-width: 1000px;
+    preferred-height: 740px;
+    min-width: 860px;
+    min-height: 560px;
+    background: Ink.bg;
+    default-font-family: "Segoe UI Variable Text";
+    default-font-size: 14px;
+
+    in-out property <int> page: 0;
+
+    HorizontalLayout {
+        Rectangle {
+            width: 216px;
+            background: #0a0a0c;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 4px;
+                HorizontalLayout {
+                    height: 56px;
+                    padding-left: 12px;
+                    padding-bottom: 12px;
+                    Text {
+                        text: "appcustom";
+                        color: Ink.text;
+                        font-size: 18px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+                NavItem { icon: "\u{e790}"; text: Cfg.t("Temas", "Themes"); selected: root.page == 0; clicked => { root.page = 0; } }
+                NavItem { icon: "\u{e771}"; text: Cfg.t("Aspecto", "Appearance"); selected: root.page == 1; clicked => { root.page = 1; } }
+                NavItem { icon: "\u{e7f4}"; text: Cfg.t("Monitores", "Displays"); selected: root.page == 2; clicked => { root.page = 2; } }
+                NavItem { icon: "\u{e945}"; text: Cfg.t("Comportamiento", "Behavior"); selected: root.page == 3; clicked => { root.page = 3; } }
+                NavItem { icon: "\u{ea18}"; text: Cfg.t("Seguridad", "Safety"); selected: root.page == 4; clicked => { root.page = 4; } }
+                NavItem { icon: "\u{e896}"; text: Cfg.t("Actualizaciones", "Updates"); selected: root.page == 5; clicked => { root.page = 5; } }
+                Rectangle { vertical-stretch: 1; }
+                if Cfg.message != "": Hint { text: Cfg.message; color: #ffb4a8; }
+                Action {
+                    text: Cfg.t("Deshacer cambios", "Undo changes");
+                    active: Cfg.dirty;
+                    clicked => { Cfg.undo(); }
+                }
+            }
+            Rectangle {
+                x: parent.width - 1px;
+                width: 1px;
+                background: Ink.line;
+            }
+        }
+
+        Rectangle {
+            horizontal-stretch: 1;
+
+            if root.page == 0: Page {
+                title: Cfg.t("Temas", "Themes");
+                for row in Math.ceil(Cfg.presets.length / 3): HorizontalLayout {
+                    spacing: 14px;
+                    for col in 3: Rectangle {
+                        horizontal-stretch: 1;
+                        height: 132px;
+                        if row * 3 + col < Cfg.presets.length: PresetCard {
+                            width: 100%;
+                            property <Preset> p: Cfg.presets[row * 3 + col];
+                            preset: self.p;
+                            selected: Cfg.glass == self.p.glass && Cfg.hex == self.p.hex && abs(Cfg.radius - self.p.radius) < 0.5 && (!self.p.glass || abs(Cfg.tint - self.p.tint) < 0.01);
+                            clicked => {
+                                Cfg.glass = self.p.glass;
+                                Cfg.tint = self.p.tint;
+                                Cfg.radius = self.p.radius;
+                                Cfg.accent = self.p.accent;
+                                Cfg.hex = self.p.hex;
+                                Cfg.edited();
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.page == 1: Page {
+                title: Cfg.t("Aspecto", "Appearance");
+                Card {
+                    Row {
+                        title: Cfg.t("Efecto cristal", "Glass effect");
+                        hint: Cfg.t("Apagado pinta negro puro, lo mejor para pantallas OLED.", "Off paints pure black, best for OLED displays.");
+                        Toggle { on <=> Cfg.glass; toggled => { Cfg.edited(); } }
+                    }
+                    if Cfg.glass: Row {
+                        title: Cfg.t("Oscuridad del cristal", "Glass darkness");
+                        Slider { value <=> Cfg.tint; maximum: 1; step: 0.01; shown: self.value * 100; suffix: " %"; edited => { Cfg.edited(); } }
+                    }
+                    Row {
+                        title: Cfg.t("Esquinas redondeadas", "Corner radius");
+                        hint: Cfg.t("Se nota en el dock flotante.", "Visible on the floating dock.");
+                        Slider { value <=> Cfg.radius; maximum: 40; edited => { Cfg.edited(); } }
+                    }
+                }
+                Card {
+                    Row {
+                        title: Cfg.t("Color de acento", "Accent color");
+                        Rectangle {
+                            width: 116px;
+                            height: 34px;
+                            border-radius: 10px;
+                            background: #ffffff10;
+                            border-width: input.has-focus ? 1px : 0px;
+                            border-color: Cfg.accent;
+                            input := TextInput {
+                                x: 12px;
+                                width: parent.width - 24px;
+                                height: 100%;
+                                vertical-alignment: center;
+                                color: Ink.text;
+                                text <=> Cfg.hex;
+                                single-line: true;
+                                accessible-label: Cfg.t("Color de acento", "Accent color");
+                                edited => { Cfg.hex-typed(self.text); }
+                            }
+                        }
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: 12px;
+                        for s in [
+                            { hex: "#a78bfa", color: #a78bfa }, { hex: "#0a84ff", color: #0a84ff }, { hex: "#22d3ee", color: #22d3ee },
+                            { hex: "#34d399", color: #34d399 }, { hex: "#a3e635", color: #a3e635 }, { hex: "#fbbf24", color: #fbbf24 },
+                            { hex: "#fb923c", color: #fb923c }, { hex: "#fb7185", color: #fb7185 }, { hex: "#f472b6", color: #f472b6 },
+                            { hex: "#f5f5f5", color: #f5f5f5 },
+                        ]: Rectangle {
+                            width: 34px;
+                            height: 34px;
+                            border-radius: 17px;
+                            border-width: Cfg.hex == s.hex ? 2px : 0px;
+                            border-color: Ink.text;
+                            Rectangle {
+                                width: 26px;
+                                height: 26px;
+                                border-radius: 13px;
+                                background: s.color;
+                            }
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    Cfg.hex = s.hex;
+                                    Cfg.accent = s.color;
+                                    Cfg.edited();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.page == 2: Page {
+                title: Cfg.t("Monitores", "Displays");
+                HorizontalLayout {
+                    spacing: 14px;
+                    for m[i] in Cfg.monitors: Rectangle {
+                        height: 66px;
+                        horizontal-stretch: 1;
+                        border-radius: 14px;
+                        background: Ink.panel;
+                        border-width: Cfg.monitor == i ? 2px : 1px;
+                        border-color: Cfg.monitor == i ? Cfg.accent : Ink.line;
+                        HorizontalLayout {
+                            padding: 14px;
+                            spacing: 14px;
+                            Glyph { text: "\u{e7f4}"; font-size: 22px; color: Cfg.monitor == i ? Cfg.accent : Ink.dim; }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 1;
+                                Label { text: m.name; overflow: elide; }
+                                Hint { text: m.detail; wrap: no-wrap; overflow: elide; }
+                            }
+                        }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Cfg.monitor-picked(i); }
+                        }
+                    }
+                }
+                Card {
+                    Row {
+                        title: Cfg.t("Barra en este monitor", "Bar on this display");
+                        Toggle { on <=> Cfg.enabled; toggled => { Cfg.edited(); } }
+                    }
+                    if Cfg.enabled: Row {
+                        title: Cfg.t("Estilo", "Style");
+                        Segmented {
+                            cell: 118px;
+                            options: [Cfg.t("Dock flotante", "Floating dock"), Cfg.t("Borde a borde", "Edge to edge")];
+                            current: Cfg.dock ? 0 : 1;
+                            picked(i) => {
+                                Cfg.dock = i == 0;
+                                Cfg.edited();
+                            }
+                        }
+                    }
+                    if Cfg.enabled: Row {
+                        title: Cfg.t("Ocultar automáticamente", "Hide automatically");
+                        hint: Cfg.t("Aparece al llevar el ratón al borde inferior. Protege las pantallas OLED.", "Appears when the mouse reaches the bottom edge. Protects OLED displays.");
+                        Toggle { on <=> Cfg.auto-hide; toggled => { Cfg.edited(); } }
+                    }
+                    if Cfg.enabled: Row {
+                        title: Cfg.t("Ventanas de todos los monitores", "Windows from every display");
+                        hint: Cfg.t("Apagado muestra solo las de este monitor.", "Off shows only the ones on this display.");
+                        Toggle { on <=> Cfg.all-windows; toggled => { Cfg.edited(); } }
+                    }
+                }
+                if Cfg.enabled: Card {
+                    Row {
+                        title: Cfg.t("Altura de la barra", "Bar height");
+                        Slider { value <=> Cfg.height; minimum: 32; maximum: 88; suffix: " px"; edited => { Cfg.icon = min(Cfg.icon, Cfg.height - 10); Cfg.edited(); } }
+                    }
+                    Row {
+                        title: Cfg.t("Tamaño de los iconos", "Icon size");
+                        Slider { value <=> Cfg.icon; minimum: 16; maximum: Cfg.height - 10; suffix: " px"; edited => { Cfg.edited(); } }
+                    }
+                    if Cfg.auto-hide: Row {
+                        title: Cfg.t("Tardar en aparecer", "Delay before showing");
+                        Slider { value <=> Cfg.reveal; maximum: 1000; step: 10; suffix: " ms"; edited => { Cfg.edited(); } }
+                    }
+                    if Cfg.auto-hide: Row {
+                        title: Cfg.t("Tardar en esconderse", "Delay before hiding");
+                        Slider { value <=> Cfg.hide; minimum: 50; maximum: 3000; step: 50; suffix: " ms"; edited => { Cfg.edited(); } }
+                    }
+                }
+            }
+
+            if root.page == 3: Page {
+                title: Cfg.t("Comportamiento", "Behavior");
+                preview: false;
+                Card {
+                    Row {
+                        title: Cfg.t("Animaciones", "Animations");
+                        hint: Cfg.t("Afecta al dock, al lanzador y a los paneles.", "Applies to the dock, launcher and cards.");
+                        Segmented {
+                            options: [Cfg.t("Lentas", "Slow"), Cfg.t("Normales", "Normal"), Cfg.t("Rápidas", "Fast"), Cfg.t("Ninguna", "Off")];
+                            current: Cfg.speed;
+                            picked(i) => {
+                                Cfg.speed = i;
+                                Cfg.edited();
+                            }
+                        }
+                    }
+                    Row {
+                        title: Cfg.t("Abrir el lanzador con la tecla Windows", "Open the launcher with the Windows key");
+                        hint: Cfg.t("Apagado, la tecla abre el Inicio de siempre.", "Off, the key opens the usual Start menu.");
+                        Toggle { on <=> Cfg.win-key; toggled => { Cfg.edited(); } }
+                    }
+                    Row {
+                        title: Cfg.t("Menú propio en el escritorio", "Custom desktop menu");
+                        hint: Cfg.t("Al hacer clic derecho en el fondo. Sobre un archivo sale siempre el de Windows.", "When right-clicking the background. Files always get the Windows menu.");
+                        Toggle { on <=> Cfg.menu; toggled => { Cfg.edited(); } }
+                    }
+                    Row {
+                        title: Cfg.t("Abrir al iniciar Windows", "Start with Windows");
+                        Toggle { on <=> Cfg.autostart; toggled(on) => { Cfg.autostart-changed(on); } }
+                    }
+                }
+            }
+
+            if root.page == 5: Page {
+                title: Cfg.t("Actualizaciones", "Updates");
+                preview: false;
+                Card {
+                    Row {
+                        title: Cfg.t("Versión ", "Version ") + Cfg.version;
+                        hint: Cfg.update-text;
+                        if Cfg.update-state != 3 && Cfg.update-state != 4: Action {
+                            text: Cfg.update-state == 1 ? Cfg.t("Buscando…", "Checking…") : Cfg.t("Buscar actualizaciones", "Check for updates");
+                            active: Cfg.update-state != 1;
+                            clicked => { Cfg.check-updates(); }
+                        }
+                        if Cfg.update-state == 3: Action {
+                            text: Cfg.t("Actualizar ahora", "Update now");
+                            strong: true;
+                            clicked => { Cfg.install-update(); }
+                        }
+                    }
+                    if Cfg.update-state == 4: Rectangle {
+                        height: 5px;
+                        border-radius: 2.5px;
+                        background: Ink.track;
+                        Rectangle {
+                            x: 0;
+                            width: parent.width * Cfg.update-progress;
+                            border-radius: 2.5px;
+                            background: Cfg.accent;
+                        }
+                    }
+                }
+                if Cfg.update-state == 3 && Cfg.update-notes != "": Card {
+                    Label { text: Cfg.t("Novedades", "What is new"); }
+                    Hint { text: Cfg.update-notes; font-size: 13px; }
+                }
+            }
+
+            if root.page == 4: Page {
+                title: Cfg.t("Seguridad", "Safety");
+                preview: false;
+                Card {
+                    Row {
+                        title: Cfg.running ? Cfg.t("La barra está en marcha", "The bar is running") : Cfg.t("La barra está cerrada", "The bar is not running");
+                        hint: Cfg.running ? Cfg.usage : Cfg.t("Estás usando la barra de Windows.", "You are using the Windows taskbar.");
+                        if !Cfg.running: Action { text: Cfg.t("Abrir la barra", "Start the bar"); strong: true; clicked => { Cfg.start-bar(); } }
+                        if Cfg.running: Action { text: Cfg.t("Restaurar Windows", "Restore Windows"); clicked => { Cfg.restore-windows(); } }
+                    }
+                }
+                Card {
+                    Row {
+                        title: Cfg.t("Emergencia", "Emergency");
+                        hint: Cfg.t("Ctrl + Mayús + Alt + R devuelve la barra de Windows en cualquier momento, aunque el programa se quede colgado.", "Ctrl + Shift + Alt + R brings the Windows taskbar back at any time, even if the program hangs.");
+                    }
+                    Row {
+                        title: Cfg.t("Archivo de ajustes", "Settings file");
+                        hint: "%USERPROFILE%\\.appcustom\\config.toml";
+                        Action { text: Cfg.t("Abrir carpeta", "Open folder"); clicked => { Cfg.open-folder(); } }
+                    }
+                }
+                Card {
+                    HorizontalLayout {
+                        alignment: start;
+                        AboutSlint { width: 180px; height: 90px; }
+                    }
+                }
+            }
+        }
+    }
+}

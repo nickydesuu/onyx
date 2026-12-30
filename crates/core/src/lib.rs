@@ -1,0 +1,10 @@
+//! Platform-independent pieces: configuration, crash-safety journal, search
+//! ranking and the state machine that recognises a lone Windows-key tap.
+
+pub mod config;
+pub mod files;
+pub mod journal;
+pub mod search;
+pub mod winkey;
+
+pub const APP_NAME: &str = "appcustom";

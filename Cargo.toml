@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = ["crates/core", "crates/win_hooks", "crates/ui", "crates/daemon", "crates/studio"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+shell-core = { path = "crates/core" }
+win-hooks = { path = "crates/win_hooks" }
+shell-ui = { path = "crates/ui" }
+
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+strip = true
+
