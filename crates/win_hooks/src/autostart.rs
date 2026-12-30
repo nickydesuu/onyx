@@ -27,12 +27,13 @@ pub fn turn_off() -> bool {
 
 /// For either program, before it reads the settings: that creates the file,
 /// and a missing file is what tells a new installation. On from the start
-/// there; afterwards whatever the user chose stays.
+/// there, and with its entry in the Start menu; afterwards whatever the user chose stays.
 pub fn on_start(bar: &Path, settings: &Path) {
     if settings.exists() {
         keep_up(bar);
     } else {
         turn_on(bar);
+        crate::start_menu::add(bar);
     }
 }
 
@@ -41,6 +42,9 @@ pub fn on_start(bar: &Path, settings: &Path) {
 fn keep_up(bar: &Path) {
     let old = read(OLD_NAME).is_some();
     let moved = read(NAME).is_some_and(|c| c != command(bar));
+    if moved && crate::start_menu::is_there() {
+        crate::start_menu::add(bar);
+    }
     if (old || moved) && turn_on(bar) && old {
         edit(|key| unsafe { RegDeleteValueW(key, OLD_NAME) == ERROR_SUCCESS });
     }

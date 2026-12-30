@@ -2,6 +2,10 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.4.7
+
+- New installations add Onyx to the Start menu, so searching in Windows finds it. It can be turned off in Onyx Studio.
+
 ## 0.4.6
 
 - Choose where the sound comes out from the volume card: click the name of the output at the top.

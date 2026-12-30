@@ -263,7 +263,7 @@ fn main() -> Result<(), slint::PlatformError> {
             });
         }
     });
-    cfg.set_in_start_menu(system::in_start_menu());
+    cfg.set_in_start_menu(win_hooks::start_menu::is_there());
     cfg.on_start_menu_changed({
         let window = window.as_weak();
         move |on| {

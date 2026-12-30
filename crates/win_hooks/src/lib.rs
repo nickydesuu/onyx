@@ -12,6 +12,7 @@ pub mod monitors;
 pub mod mouse;
 pub mod network;
 pub mod signal;
+pub mod start_menu;
 pub mod taskbar;
 pub mod tray;
 
