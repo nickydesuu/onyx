@@ -119,6 +119,8 @@ pub struct Launcher {
     results: Vec<Entry>,
     selected: usize,
     pub open: bool,
+    /// Display it opened on.
+    pub monitor: windows::Win32::Graphics::Gdi::HMONITOR,
     /// Closed by opening something, which gets the focus instead.
     pub chose: bool,
     scale: f32,
@@ -154,6 +156,7 @@ impl Launcher {
             results: Vec::new(),
             selected: 0,
             open: false,
+            monitor: Default::default(),
             chose: false,
             scale: 0.0,
             mouse: None,
@@ -172,6 +175,7 @@ impl Launcher {
         win::set_rect(self.hwnd, RECT { left, top, right: left + w, bottom: top + h });
 
         self.open = true;
+        self.monitor = m.handle;
         self.chose = false;
         self.query.clear();
         self.mouse = None;

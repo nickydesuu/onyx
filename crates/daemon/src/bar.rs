@@ -115,6 +115,8 @@ pub struct Bar {
     active: HWND,
     shown: bool,
     fullscreen: bool,
+    /// On top of a full-screen game or video, because the launcher is open.
+    peek: bool,
     /// A dock turned into a strip because a window is maximised.
     stretched: bool,
     /// Width of the clock, which depends on the date and the language.
@@ -177,6 +179,7 @@ impl Bar {
             active: HWND::default(),
             shown: false,
             fullscreen: false,
+            peek: false,
             stretched: false,
             clock_w: 0.0,
             form: Form::default(),
@@ -766,6 +769,10 @@ impl Bar {
                 self.stop_timer(id);
                 if !self.shown {
                     win::show(self.hwnd, false);
+                } else if self.fullscreen && !self.peek {
+                    // Back behind the game, ready for when it closes.
+                    win::set_topmost(self.hwnd, false);
+                    place(&self.panel, 0.0, 0.0)?;
                 }
             }
             TIMER_SHAPED => {
@@ -791,6 +798,40 @@ impl Bar {
         Ok(())
     }
 
+    pub fn peeking(&self) -> bool {
+        self.peek
+    }
+
+    pub fn is_covered(&self) -> bool {
+        self.fullscreen
+    }
+
+    /// Comes out over whatever covers the display, or goes back.
+    pub fn set_peek(&mut self, s: &Shared, on: bool) -> Result<()> {
+        if self.peek == on {
+            return Ok(());
+        }
+        self.peek = on;
+        self.stop_timer(TIMER_HIDDEN);
+        if on {
+            place(&self.panel, 0.0, self.hidden_offset())?;
+            self.shown = true;
+            win::show(self.hwnd, true);
+            win::set_topmost(self.hwnd, true);
+            return s.gfx.spring_offset(&self.panel, 0.0, 0.0);
+        }
+        self.clear_hover(s)?;
+        if self.sensor.is_some() {
+            self.shown = false;
+        } else if !self.fullscreen {
+            // The game is gone and this bar is always visible.
+            return s.gfx.spring_offset(&self.panel, 0.0, 0.0);
+        }
+        s.gfx.spring_offset(&self.panel, 0.0, self.hidden_offset() + 4.0)?;
+        unsafe { SetTimer(Some(self.hwnd), TIMER_HIDDEN, s.gfx.after(420), None) };
+        Ok(())
+    }
+
     fn sensor_rect(&self) -> Option<RECT> {
         let r = self.monitor.rect;
         self.sensor.map(|_| RECT { top: r.bottom - SENSOR_PX, ..r })
@@ -804,6 +845,7 @@ impl Bar {
         };
         self.pinned
             || self.drag.is_some()
+            || self.peek
             || self.preview
             || win::inside(&shape, p)
             || self.sensor_rect().is_some_and(|r| win::inside(&r, p))

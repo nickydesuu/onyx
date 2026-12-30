@@ -503,6 +503,11 @@ impl App {
     }
 
     fn click(&mut self, c: Click, bar: HWND) {
+        // Choosing an app on the bar also ends the search.
+        if matches!(c, Click::App { .. }) && self.launcher.open {
+            self.launcher.chose = true;
+            report(self.launcher.hide(&self.shared));
+        }
         match c {
             Click::Status { zone, x } => match zone {
                 Zone::Volume => self.open_card(Card::Volume, x, bar),
@@ -744,8 +749,17 @@ impl App {
     fn message(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
         self.dispatch(hwnd, msg, wp, lp);
         let held = self.flyout.open.is_some() || self.menu.open;
+        let mut ended = false;
         for b in &mut self.bars {
             b.pinned = held && b.hwnd == self.holder;
+            // With a game or a video on top the mouse cannot bring the bar out.
+            let wanted = b.pinned || (self.launcher.open && self.launcher.monitor == b.monitor.handle);
+            let peek = b.is_covered() && wanted;
+            ended |= b.peeking() && !peek;
+            report(b.set_peek(&self.shared, peek));
+        }
+        if ended {
+            self.back_to_game();
         }
     }
 
@@ -887,6 +901,17 @@ impl App {
 
     fn menu_action(&mut self, action: Action) {
         let at = self.menu.at;
+        // These bring something else to the front; after the rest, a game that
+        // was in full screen gets the focus back.
+        self.launcher.chose = !matches!(
+            action,
+            Action::Close(_)
+                | Action::End(_)
+                | Action::EndProcess(_)
+                | Action::Pin(_)
+                | Action::Unpin(_)
+                | Action::TrayShow(..)
+        );
         match action {
             Action::NewFolder => create_item(|dir| desktop::new_folder(dir, win::tr("Nueva carpeta", "New folder"))),
             Action::NewText => {

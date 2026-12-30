@@ -2,6 +2,10 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.4.3
+
+- Over a full-screen game or video, the Windows key also brings the bar out, so you can close or switch apps without leaving it.
+
 ## 0.4.2
 
 - Closing the launcher with the Windows key gives the focus back to the game, so its sound and clicks keep working.
