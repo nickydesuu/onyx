@@ -2,7 +2,10 @@
 
 use crate::{app::Shared, status::glyph, win, win::tr};
 use serde::{Deserialize, Serialize};
-use shell_core::{config::Speed, files, search};
+use shell_core::{
+    config::{Pin, Speed},
+    files, search, versions,
+};
 use shell_ui::{
     icons::{App, Request, APPS_FOLDER},
     place, push, resize, set_scale, Align, ContainerVisual, Font, Layer, Rect, Scene,
@@ -266,8 +269,21 @@ impl Launcher {
         let mut plain = stem.chars();
         let plain = plain.next().map(|c| c.to_uppercase().chain(plain).collect()).unwrap_or_default();
         let name = known.or_else(listed).map_or(plain, |a| a.name.clone());
-        let target = known.map_or(exe.to_string(), |a| format!("{APPS_FOLDER}{}", a.id));
+        let target = known.map_or(versions::steady(exe), |a| format!("{APPS_FOLDER}{}", a.id));
         (name, target)
+    }
+
+    /// Pins made before by the folder of one version, with what does not change
+    /// instead. `None` if they are all fine.
+    pub fn steady_pins(&self, pins: &[Pin]) -> Option<Vec<Pin>> {
+        let mut out: Vec<Pin> = Vec::new();
+        for p in pins {
+            let p = steady_pin(p, &self.apps);
+            if !out.iter().any(|o| o.key == p.key) {
+                out.push(p);
+            }
+        }
+        (out != pins).then_some(out)
     }
 
     pub fn hide(&mut self, s: &Shared) -> Result<()> {
@@ -587,6 +603,19 @@ fn usage_path() -> std::path::PathBuf {
     files::home().join("usage.toml")
 }
 
+fn steady_pin(p: &Pin, apps: &[App]) -> Pin {
+    if let Some(family) = versions::store_family(&p.key) {
+        let family = format!("{family}!");
+        let all: Vec<&App> = apps.iter().filter(|a| a.id.starts_with(&family)).collect();
+        // A package can have several programs.
+        let one = all.iter().find(|a| a.name == p.name).or(all.first().filter(|_| all.len() == 1));
+        if let Some(a) = one {
+            return Pin { name: p.name.clone(), key: a.id.clone(), target: format!("{APPS_FOLDER}{}", a.id) };
+        }
+    }
+    Pin { name: p.name.clone(), key: versions::steady(&p.key), target: versions::steady(&p.target) }
+}
+
 fn is_noise(name: &str) -> bool {
     let n = search::fold(name);
     ["uninstall", "desinstalar", "readme", "release notes", "website"].iter().any(|w| n.contains(w))
@@ -601,6 +630,7 @@ pub fn open_with(target: String, args: String, folder: Option<std::path::PathBuf
     std::thread::spawn(move || unsafe {
         use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let target = versions::current(&target);
         let folder = folder.map(|f| HSTRING::from(f.as_path())).unwrap_or_default();
         let r = ShellExecuteW(None, None, &HSTRING::from(&target), &HSTRING::from(&args), &folder, SW_SHOWNORMAL);
         if r.0 as isize <= 32 {
@@ -612,6 +642,24 @@ pub fn open_with(target: String, args: String, folder: Option<std::path::PathBuf
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pins_stop_depending_on_the_version() {
+        let app = |name: &str, id: &str| App { name: name.into(), id: id.into() };
+        let pin = |name: &str, path: &str| Pin { name: name.into(), key: path.into(), target: path.into() };
+        let apps = [app("Claude", "Claude_abc!Claude"), app("One", "Two_abc!One"), app("Two", "Two_abc!Two")];
+        let store = |folder: &str| format!(r"C:\Program Files\WindowsApps\{folder}\app\x.exe");
+        let claude = steady_pin(&pin("Claude", &store("Claude_1.2.3.4_x64__abc")), &apps);
+        assert_eq!((claude.key.as_str(), claude.target.as_str()), ("Claude_abc!Claude", "shell:AppsFolder\\Claude_abc!Claude"));
+        assert_eq!(steady_pin(&pin("Two", &store("Two_1.0.0.0_x64__abc")), &apps).key, "Two_abc!Two");
+        // Not sure which one, or not installed: better left alone.
+        for (name, folder) in [("Other", "Two_1.0.0.0_x64__abc"), ("Gone", "Gone_1.0.0.0_x64__abc")] {
+            let p = pin(name, &store(folder));
+            assert_eq!(steady_pin(&p, &apps), p);
+        }
+        assert_eq!(steady_pin(&pin("G", r"C:\G\app-4.0.1\G.exe"), &apps).target, r"C:\G\app-*\G.exe");
+        assert_eq!(steady_pin(&claude, &apps), claude);
+    }
 
     #[test]
     fn typing_onyx_opens_it_instead_of_turning_it_off() {

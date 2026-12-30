@@ -84,6 +84,7 @@ impl Shared {
     /// Asks for an icon once; it arrives later as a message.
     pub fn want_icon(&self, key: &str, sources: Vec<String>) {
         if self.wanted.borrow_mut().insert(key.to_string()) {
+            let sources = sources.iter().map(|s| shell_core::versions::current(s)).collect();
             self.loader.request(Request::Icon { key: key.to_string(), sources });
         }
     }
@@ -507,7 +508,13 @@ impl App {
                     self.shared.icons.insert(key, bmp);
                     icons = true;
                 }
-                Reply::Apps(list) => report(self.launcher.set_apps(&self.shared, list)),
+                Reply::Apps(list) => {
+                    report(self.launcher.set_apps(&self.shared, list));
+                    if let Some(pins) = self.launcher.steady_pins(&self.shared.config.pin) {
+                        log::write("pinned apps no longer depend on their version");
+                        self.change_config(|c| c.pin = pins);
+                    }
+                }
             }
         }
         if icons {

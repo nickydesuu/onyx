@@ -6,6 +6,7 @@ pub mod files;
 pub mod journal;
 pub mod lang;
 pub mod search;
+pub mod versions;
 pub mod winkey;
 
 pub const APP_NAME: &str = "Onyx";

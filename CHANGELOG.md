@@ -2,6 +2,10 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.4.8
+
+- Pinned apps keep opening after they update, also those whose folder has the version in its name. Existing pins are fixed by themselves.
+
 ## 0.4.7
 
 - New installations add Onyx to the Start menu, so searching in Windows finds it. It can be turned off in Onyx Studio.

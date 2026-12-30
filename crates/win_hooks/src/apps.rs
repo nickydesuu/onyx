@@ -4,11 +4,12 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::Relaxed};
 use windows::{
     core::{w, BOOL, PWSTR},
     Win32::{
-        Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, RECT, WPARAM},
+        Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, PROPERTYKEY, RECT, WPARAM},
         Graphics::{
             Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
             Gdi::{GetMonitorInfoW, MonitorFromWindow, HMONITOR, MONITORINFO, MONITOR_DEFAULTTONEAREST},
         },
+        Storage::Packaging::Appx::GetApplicationUserModelId,
         System::{
             Com::{CoTaskMemFree, StructuredStorage::PropVariantToStringAlloc},
             Threading::{
@@ -35,17 +36,19 @@ const PKEY_APP_ID: PROPERTYKEY = PROPERTYKEY {
 pub struct AppWindow {
     pub hwnd: HWND,
     pub title: String,
-    /// Application id from the window, used by Store apps and web apps.
+    /// Application id from the window or the program, used by Store apps and
+    /// web apps.
     pub app_id: Option<String>,
     pub exe: String,
+    key: String,
     pub monitor: HMONITOR,
     pub maximized: bool,
 }
 
 impl AppWindow {
-    /// Windows with the same key share one button.
+    /// Windows with the same key share one button. It survives updates.
     pub fn group(&self) -> &str {
-        self.app_id.as_deref().unwrap_or(&self.exe)
+        &self.key
     }
 }
 
@@ -93,11 +96,14 @@ fn describe(hwnd: HWND) -> Option<AppWindow> {
         if pid == GetCurrentProcessId() {
             return None;
         }
+        let exe = exe_path(pid).unwrap_or_default();
+        let app_id = app_id(hwnd).or_else(|| store_id(pid));
         Some(AppWindow {
             hwnd,
             title: String::from_utf16_lossy(&buf[..n as usize]),
-            app_id: app_id(hwnd),
-            exe: exe_path(pid).unwrap_or_default(),
+            key: app_id.clone().unwrap_or_else(|| shell_core::versions::steady(&exe)),
+            app_id,
+            exe,
             monitor: MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
             maximized: IsZoomed(hwnd).as_bool() && !IsIconic(hwnd).as_bool(),
         })
@@ -112,6 +118,19 @@ fn app_id(hwnd: HWND) -> Option<String> {
         let s = text.to_string().ok();
         CoTaskMemFree(Some(text.0 as *const _));
         s.filter(|s| !s.is_empty())
+    }
+}
+
+/// Application id of a program installed as a package, like those of the Store.
+fn store_id(pid: u32) -> Option<String> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        let r = GetApplicationUserModelId(process, &mut len, Some(PWSTR(buf.as_mut_ptr())));
+        let _ = CloseHandle(process);
+        // The length includes the final zero.
+        (r == ERROR_SUCCESS && len > 1).then(|| String::from_utf16_lossy(&buf[..len as usize - 1]))
     }
 }
 
