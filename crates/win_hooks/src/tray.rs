@@ -13,9 +13,9 @@ use std::{
     },
 };
 use windows::{
-    core::{w, PCWSTR, PWSTR},
+    core::{w, BOOL, PCWSTR, PWSTR},
     Win32::{
-        Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, LRESULT, POINT, WPARAM},
+        Foundation::{CloseHandle, ERROR_SUCCESS, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM},
         Graphics::Gdi::*,
         System::{
             DataExchange::COPYDATASTRUCT,
@@ -478,6 +478,70 @@ pub fn owner(id: u64) -> Option<(u32, String)> {
     Some((pid, crate::apps::exe_path(pid)?))
 }
 
+/// The menu that a program opens for its own icon. Each one makes it its own
+/// way, so this looks for windows that were not there before.
+pub struct AppMenu {
+    pid: u32,
+    before: Vec<HWND>,
+    menu: Vec<HWND>,
+    checks: u32,
+    gone: u32,
+}
+
+impl AppMenu {
+    /// Call it before clicking the icon.
+    pub fn expect(id: u64) -> Option<Self> {
+        let hwnd = ICONS.lock().ok()?.iter().find(|i| i.id == id)?.hwnd;
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid)) };
+        (pid != 0).then(|| Self { pid, before: visible_windows(pid), menu: Vec::new(), checks: 0, gone: 0 })
+    }
+
+    /// False once the menu closed, or if none came. Meant to be called every
+    /// `CHECK_MS`. Keeps `card` behind the menu.
+    pub fn is_open(&mut self, card: HWND) -> bool {
+        self.checks += 1;
+        let now = visible_windows(self.pid);
+        if self.menu.is_empty() {
+            self.menu = now.into_iter().filter(|h| !self.before.contains(h)).collect();
+            for h in &self.menu {
+                // Shown later, a topmost one is already in front.
+                if unsafe { GetWindowLongPtrW(*h, GWL_EXSTYLE) } as u32 & WS_EX_TOPMOST.0 == 0 {
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                    let _ = unsafe { SetWindowPos(card, Some(*h), 0, 0, 0, 0, flags) };
+                }
+            }
+            return !self.menu.is_empty() || self.checks < 1500 / Self::CHECK_MS;
+        }
+        // A moment more, for a click on the card to give it the focus.
+        self.gone = if self.menu.iter().any(|h| now.contains(h)) { 0 } else { self.gone + 1 };
+        self.gone < 2
+    }
+
+    pub const CHECK_MS: u32 = 80;
+}
+
+fn visible_windows(pid: u32) -> Vec<HWND> {
+    unsafe extern "system" fn add(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let (pid, list) = unsafe { &mut *(lp.0 as *mut (u32, Vec<HWND>)) };
+        let mut owner = 0;
+        let mut r = RECT::default();
+        unsafe {
+            GetWindowThreadProcessId(hwnd, Some(&mut owner));
+            if owner == *pid && IsWindowVisible(hwnd).as_bool() && GetWindowRect(hwnd, &mut r).is_ok() {
+                let real = r.right - r.left > 20 && r.bottom - r.top > 10;
+                if real && !matches!(crate::class_name(hwnd).as_str(), "SysShadow" | "tooltips_class32") {
+                    list.push(hwnd);
+                }
+            }
+        }
+        true.into()
+    }
+    let mut data = (pid, Vec::new());
+    let _ = unsafe { EnumWindows(Some(add), LPARAM(&mut data as *mut _ as isize)) };
+    data.1
+}
+
 /// Tells the owner that its icon was clicked at `at` (screen pixels).
 pub fn click(id: u64, button: Button, at: POINT) {
     let Some(icon) = ICONS.lock().ok().and_then(|l| l.iter().find(|i| i.id == id).cloned()) else { return };
@@ -545,6 +609,29 @@ mod tests {
             b[8 + 24 + i * 2..][..2].copy_from_slice(&c.to_le_bytes());
         }
         b
+    }
+
+    /// Shows two small windows for a moment.
+    #[test]
+    #[ignore]
+    fn follows_the_menu_of_a_program() {
+        let window = |x| unsafe {
+            let ex = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+            CreateWindowExW(ex, w!("STATIC"), w!(""), WS_POPUP | WS_VISIBLE, x, 0, 60, 60, None, None, None, None).unwrap()
+        };
+        let card = window(0);
+        let pid = std::process::id();
+        let mut m = AppMenu { pid, before: visible_windows(pid), menu: Vec::new(), checks: 0, gone: 0 };
+        assert!(m.is_open(card) && m.menu.is_empty(), "still waiting for it");
+        let menu = window(80);
+        assert!(m.is_open(card) && m.menu == [menu]);
+        unsafe { DestroyWindow(menu).unwrap() };
+        assert!(m.is_open(card), "one more moment");
+        assert!(!m.is_open(card));
+        // A program that shows nothing does not keep us waiting for ever.
+        let mut none = AppMenu { pid, before: visible_windows(pid), menu: Vec::new(), checks: 0, gone: 0 };
+        assert!((0..40).any(|_| !none.is_open(card)));
+        unsafe { DestroyWindow(card).unwrap() };
     }
 
     #[test]

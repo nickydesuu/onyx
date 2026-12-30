@@ -2,6 +2,11 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.4.6
+
+- Choose where the sound comes out from the volume card: click the name of the output at the top.
+- The card with background programs stays open behind the menu of the program you right-click, until you choose something or click elsewhere.
+
 ## 0.4.5
 
 - New installations open with Windows from the first run. It can be turned off on the Behavior page, and it stays off.

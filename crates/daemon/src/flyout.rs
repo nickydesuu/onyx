@@ -10,7 +10,7 @@ use crate::{
 use shell_ui::{place, push, shape::Shape, Align, Canvas, ContainerVisual, Font, Layer, Rect, Rgba, Scene};
 use win_hooks::{
     apps,
-    audio::{AppVolume, Volume},
+    audio::{AppVolume, Output, Volume},
     network::{Network, State as NetworkState},
 };
 use windows::{
@@ -24,11 +24,19 @@ use windows::{
 pub const TIMER_CLOSED: usize = 1;
 /// Reads the mixer or the networks again while they are on screen.
 pub const TIMER_REFRESH: usize = 2;
+/// Checks whether the menu that a program opened for its icon is still there.
+pub const TIMER_APP_MENU: usize = 3;
 
 const WIDTH: f32 = 300.0;
 const PAD: f32 = 10.0;
 const RADIUS: f32 = 16.0;
 const LINK_H: f32 = 28.0;
+
+/// Name of the output; opens the list to choose another one.
+const DEVICE: Rect = Rect::new(12.0, 8.0, WIDTH - 24.0, LINK_H);
+const OUTS_TOP: f32 = 42.0;
+const OUT_H: f32 = 36.0;
+const OUTS_SHOWN: usize = 6;
 
 const MASTER: Rect = Rect::new(56.0, 44.0, 184.0, 28.0);
 const MUTE: Rect = Rect::new(14.0, 40.0, 36.0, 36.0);
@@ -97,8 +105,10 @@ pub struct Flyout {
     pub open: Option<Card>,
     /// Apps with sound; `None` while the mixer is folded.
     mixer: Option<Vec<MixerRow>>,
+    /// Outputs to choose from; `None` while that list is closed.
+    outputs: Option<Vec<Output>>,
     network: NetworkState,
-    /// First app or network on screen.
+    /// First app, output or network on screen.
     scroll: usize,
     scale: f32,
     size: (f32, f32),
@@ -126,6 +136,7 @@ impl Flyout {
             content: None,
             open: None,
             mixer: None,
+            outputs: None,
             network: NetworkState::default(),
             scroll: 0,
             scale: 1.0,
@@ -144,6 +155,7 @@ impl Flyout {
         self.hover = None;
         self.grab = None;
         self.mixer = None;
+        self.outputs = None;
         self.scroll = 0;
         self.size = (0.0, 0.0);
         self.paint(s)?;
@@ -191,6 +203,14 @@ impl Flyout {
         self.mixer.as_ref().map_or(0, |m| m.len().clamp(1, APPS_SHOWN))
     }
 
+    fn outs_shown(&self) -> usize {
+        self.outputs.as_ref().map_or(0, |o| o.len().min(OUTS_SHOWN))
+    }
+
+    fn out_rect(&self, i: usize) -> Rect {
+        Rect::new(12.0, OUTS_TOP + (i - self.scroll) as f32 * OUT_H, WIDTH - 24.0, OUT_H)
+    }
+
     fn nets_shown(&self) -> usize {
         self.network.wifi.as_ref().map_or(0, |w| w.len().clamp(1, NETS_SHOWN))
     }
@@ -200,6 +220,7 @@ impl Flyout {
         let y = match self.open {
             Some(Card::Network) if self.network.wifi.is_some() => NETS_TOP + self.nets_shown() as f32 * NET_H + 6.0,
             Some(Card::Network) => 66.0,
+            _ if self.outputs.is_some() => OUTS_TOP + self.outs_shown() as f32 * OUT_H + 6.0,
             _ if self.mixer.is_some() => APPS_TOP + self.apps_shown() as f32 * APP_H + 4.0,
             _ => MIXER_LINK.y + LINK_H + 2.0,
         };
@@ -304,7 +325,24 @@ impl Flyout {
     fn paint_volume(&self, s: &Shared, c: &Canvas) -> Result<()> {
         let v = s.status.volume.unwrap_or_default();
         let device = s.status.audio.as_ref().map(|a| a.device.as_str()).unwrap_or_default();
-        c.text(device, Rect::new(18.0, 12.0, WIDTH - 36.0, 20.0), font(12.0, Align::Left), DIM)?;
+        if let Some(list) = &self.outputs {
+            self.link(c, DEVICE, tr("Salida de sonido", "Sound output"), Some('\u{E70E}'))?;
+            for (i, o) in list.iter().enumerate().skip(self.scroll).take(OUTS_SHOWN) {
+                let r = self.out_rect(i);
+                if self.hovered(r) {
+                    c.fill(r, 9.0, HOVER)?;
+                }
+                let color = if o.current { TEXT } else { (1.0, 1.0, 1.0, 0.82) };
+                glyph(c, '\u{E7F5}', Rect::new(r.x + 6.0, r.y, 24.0, r.h), 15.0, color)?;
+                c.text(&o.name, Rect::new(r.x + 40.0, r.y, r.w - 74.0, r.h), font(12.5, Align::Left), color)?;
+                if o.current {
+                    glyph(c, '\u{E73E}', Rect::new(r.x + r.w - 28.0, r.y, 20.0, r.h), 12.0, s.accent())?;
+                }
+            }
+            self.scrollbar(c, list.len(), OUTS_SHOWN, OUTS_TOP, OUT_H)?;
+            return self.link(c, self.settings_link(), tr("Ajustes de sonido", "Sound settings"), None);
+        }
+        self.link(c, DEVICE, device, Some('\u{E70D}'))?;
         if self.hovered(MUTE) {
             c.fill(MUTE, 10.0, HOVER)?;
         }
@@ -461,7 +499,7 @@ impl Flyout {
     pub fn press(&mut self, s: &Shared, x: i32, y: i32) -> Result<()> {
         let (x, y) = self.at(x, y);
         self.hover = Some((x, y));
-        if self.open != Some(Card::Volume) {
+        if self.open != Some(Card::Volume) || self.outputs.is_some() {
             return Ok(());
         }
         let near = |r: Rect| Rect::new(r.x - 10.0, r.y, r.w + 20.0, r.h).contains(x, y);
@@ -511,6 +549,22 @@ impl Flyout {
         let on = |r: Rect| r.contains(fx, fy);
         match self.open? {
             Card::Tray => self.icon_at(s, x, y).map(Hit::Icon),
+            Card::Volume if on(self.settings_link()) => Some(Hit::SoundSettings),
+            Card::Volume if on(DEVICE) => {
+                let list = s.status.audio.as_ref().filter(|_| self.outputs.is_none()).map(|a| a.outputs());
+                self.show_outputs(s, list);
+                None
+            }
+            Card::Volume if self.outputs.is_some() => {
+                let list = self.outputs.as_ref()?;
+                let last = list.len().min(self.scroll + OUTS_SHOWN);
+                let o = &list[(self.scroll..last).find(|i| on(self.out_rect(*i)))?];
+                if let Some(Err(e)) = s.status.audio.as_ref().filter(|_| !o.current).map(|a| a.set_output(o)) {
+                    crate::log::write(&format!("could not change the sound output: {e}"));
+                }
+                self.show_outputs(s, None);
+                None
+            }
             Card::Volume if on(MUTE) => {
                 if let (Some(a), Some(Volume { muted, .. })) = (&s.status.audio, s.status.volume) {
                     a.set_muted(!muted);
@@ -518,7 +572,6 @@ impl Flyout {
                 None
             }
             Card::Volume if on(MIXER_LINK) => Some(Hit::Mixer),
-            Card::Volume if on(self.settings_link()) => Some(Hit::SoundSettings),
             Card::Volume => {
                 let i = self.app_at(|button, _| on(button))?;
                 let row = self.mixer.as_mut()?.get_mut(i)?;
@@ -543,11 +596,23 @@ impl Flyout {
         }
     }
 
+    fn show_outputs(&mut self, s: &Shared, list: Option<Vec<Output>>) {
+        self.mixer = None;
+        // Starts with the one in use in view.
+        let now = list.as_ref().and_then(|l| l.iter().position(|o| o.current)).unwrap_or(0);
+        self.scroll = (now + 1).saturating_sub(OUTS_SHOWN);
+        self.outputs = list;
+        let _ = self.paint(s);
+    }
+
     /// Over the main slider the wheel changes the volume. Elsewhere it unfolds
     /// the mixer, moves through the list, and folds the mixer at the top.
     pub fn wheel(&mut self, s: &Shared, delta: i32) -> Wheel {
         let down = delta < 0;
         let (total, shown) = match self.open {
+            Some(Card::Volume) if self.outputs.is_some() => {
+                (self.outputs.as_ref().map_or(0, Vec::len), OUTS_SHOWN)
+            },
             Some(Card::Volume) => {
                 if self.hover.is_some_and(|(_, y)| y < MIXER_LINK.y) {
                     return Wheel::Volume;

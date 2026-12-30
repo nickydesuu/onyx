@@ -99,6 +99,10 @@ struct App {
     /// When the card last closed. Clicking its button closes it first, by
     /// taking the focus away, and must not open it again.
     flyout_closed: std::time::Instant,
+    /// The open menu belongs to an icon of the card, which waits behind it.
+    menu_on_card: bool,
+    /// The same for a menu of the program itself.
+    app_menu: Option<tray::AppMenu>,
     explorer: u32,
     watcher: Option<taskbar::Watcher>,
     /// Foreground window before the launcher or a bar click.
@@ -179,6 +183,8 @@ pub fn run() -> Result<()> {
             flyout,
             menu,
             flyout_closed: std::time::Instant::now(),
+            menu_on_card: false,
+            app_menu: None,
             explorer: 0,
             watcher: None,
             active: HWND::default(),
@@ -383,7 +389,37 @@ impl App {
         if self.flyout.open.is_some() {
             self.flyout_closed = std::time::Instant::now();
         }
+        if std::mem::take(&mut self.menu_on_card) {
+            report(self.menu.hide(&self.shared));
+        }
+        self.app_menu = None;
         report(self.flyout.hide(&self.shared));
+    }
+
+    /// The menu in front of the card is gone: the card is in use again.
+    fn back_to_card(&mut self) {
+        self.menu_on_card = false;
+        if self.shared.status.overflow().is_empty() {
+            return self.close_card();
+        }
+        win::set_topmost(self.flyout.hwnd, true);
+        apps::activate(self.flyout.hwnd);
+    }
+
+    fn check_app_menu(&mut self) {
+        let card = self.flyout.hwnd;
+        if self.app_menu.as_mut().is_some_and(|m| m.is_open(card)) {
+            return;
+        }
+        let _ = unsafe { KillTimer(Some(card), flyout::TIMER_APP_MENU) };
+        if self.app_menu.take().is_some() {
+            // Clicking on the card closes that menu and keeps the card.
+            if apps::foreground() == card {
+                win::set_topmost(card, true);
+            } else {
+                self.close_card();
+            }
+        }
     }
 
     fn open_card(&mut self, card: Card, x: i32, bar: HWND) {
@@ -447,6 +483,11 @@ impl App {
             process: owner.filter(|_| !system).map(|o| o.0),
         };
         self.holder = bar.map_or(self.holder, |b| b.0);
+        if bar.is_some() {
+            self.close_card();
+        }
+        self.menu_on_card = bar.is_none();
+        self.app_menu = None;
         report(self.menu.show_tray(&self.shared, win::cursor(), bar.map(|b| b.1), info));
     }
 
@@ -661,10 +702,21 @@ impl App {
                 report(self.launcher.hide(&self.shared))
             }
             MSG_DEACTIVATED if wp.0 as isize == self.menu.main_window().0 as isize => {
-                report(self.menu.hide(&self.shared))
+                // Already closed if an entry was chosen.
+                if self.menu.open {
+                    report(self.menu.hide(&self.shared));
+                    if std::mem::take(&mut self.menu_on_card) && apps::foreground() != self.flyout.hwnd {
+                        self.close_card();
+                    }
+                }
             }
+            // It stays behind the menu of one of its icons.
+            MSG_DEACTIVATED if self.menu_on_card || self.app_menu.is_some() => {}
             MSG_DEACTIVATED => self.close_card(),
-            MSG_MENU => report(self.menu.show_desktop(&self.shared, mouse::unpack(lp))),
+            MSG_MENU => {
+                self.close_card();
+                report(self.menu.show_desktop(&self.shared, mouse::unpack(lp)))
+            }
             MSG_AUDIO => {
                 if self.shared.status.update_volume(wp.0 == 1) {
                     self.status_changed();
@@ -848,6 +900,7 @@ impl App {
                     }
                     WM_RBUTTONUP if b.zone_at(x, y).is_none() => {
                         let (top, app) = (b.top(), b.app_at(x, y));
+                        self.close_card();
                         self.holder = hwnd;
                         let (at, app) = match app {
                             Some((key, windows, at)) => (at, Some(self.app_info(&key, windows))),
@@ -898,7 +951,26 @@ impl App {
             _ => Ok(None),
         };
         match chosen {
+            Ok(Some(action)) if self.menu_on_card => {
+                match action {
+                    Action::TrayOptions(id) => {
+                        self.back_to_card();
+                        self.app_menu = tray::AppMenu::expect(id);
+                        let timer = flyout::TIMER_APP_MENU;
+                        unsafe { SetTimer(Some(self.flyout.hwnd), timer, tray::AppMenu::CHECK_MS, None) };
+                    }
+                    Action::TrayShow(..) => {}
+                    _ => self.close_card(),
+                }
+                let stays = matches!(action, Action::TrayShow(..));
+                self.menu_action(action);
+                if stays {
+                    self.back_to_card();
+                }
+            }
             Ok(Some(action)) => self.menu_action(action),
+            // Closed with Esc.
+            Ok(None) if self.menu_on_card && !self.menu.open => self.back_to_card(),
             Ok(None) => {}
             Err(e) => report(Err(e)),
         }
@@ -1018,7 +1090,6 @@ impl App {
                 if let Some(id) = f.icon_at(s, x, y) {
                     match msg {
                         WM_RBUTTONDOWN => {}
-                        // The card closes by itself when the menu takes the focus.
                         WM_RBUTTONUP => self.tray_menu(id, None),
                         _ => tray_click(id, msg),
                     }
@@ -1056,6 +1127,7 @@ impl App {
             // Escape
             WM_KEYDOWN if wp.0 == 0x1B => self.close_card(),
             WM_CLOSE => self.close_card(),
+            WM_TIMER if wp.0 == flyout::TIMER_APP_MENU => self.check_app_menu(),
             WM_TIMER if wp.0 == flyout::TIMER_REFRESH => match f.open {
                 Some(Card::Network) => s.status.network_monitor.look_around(false),
                 Some(Card::Volume) if f.mixer_open() => self.fill_mixer(),

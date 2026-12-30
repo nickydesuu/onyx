@@ -2,11 +2,11 @@
 
 use std::cell::RefCell;
 use windows::{
-    core::{implement, Interface, Result, PCWSTR},
+    core::{implement, Interface, Result, GUID, HRESULT, PCWSTR},
     Win32::{
         Foundation::{HWND, LPARAM, PROPERTYKEY, S_OK, WPARAM},
         Media::Audio::{
-            eConsole, eRender, EDataFlow, ERole,
+            eCommunications, eConsole, eMultimedia, eRender, EDataFlow, ERole,
             Endpoints::{IAudioEndpointVolume, IAudioEndpointVolumeCallback, IAudioEndpointVolumeCallback_Impl},
             AudioSessionStateExpired, IAudioSessionControl2, IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator,
             IMMNotificationClient, ISimpleAudioVolume, DEVICE_STATE_ACTIVE, IMMNotificationClient_Impl, MMDeviceEnumerator,
@@ -38,6 +38,53 @@ pub struct AppVolume {
     pub exe: String,
     pub level: f32,
     pub muted: bool,
+}
+
+/// Somewhere the sound can come out.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Output {
+    pub name: String,
+    pub current: bool,
+    id: String,
+}
+
+/// Not documented, but the same since Windows 7 and what every program that
+/// switches the output uses. Only the last method matters here; the others
+/// keep its place in the table.
+#[windows_core::interface("f8679f50-850a-41cf-9c72-430f290290c8")]
+unsafe trait IPolicyConfig: windows_core::IUnknown {
+    unsafe fn mix_format(&self) -> HRESULT;
+    unsafe fn device_format(&self) -> HRESULT;
+    unsafe fn reset_device_format(&self) -> HRESULT;
+    unsafe fn set_device_format(&self) -> HRESULT;
+    unsafe fn processing_period(&self) -> HRESULT;
+    unsafe fn set_processing_period(&self) -> HRESULT;
+    unsafe fn share_mode(&self) -> HRESULT;
+    unsafe fn set_share_mode(&self) -> HRESULT;
+    unsafe fn property(&self) -> HRESULT;
+    unsafe fn set_property(&self) -> HRESULT;
+    unsafe fn set_default(&self, id: PCWSTR, role: ERole) -> HRESULT;
+}
+
+const POLICY_CONFIG: GUID = GUID::from_u128(0x870AF99C_171D_4F9E_AF0D_E63DF40C2BC9);
+
+fn device_id(device: &IMMDevice) -> Result<String> {
+    unsafe {
+        let text = device.GetId()?;
+        let id = text.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(text.0 as *const _));
+        Ok(id)
+    }
+}
+
+fn device_name(device: &IMMDevice) -> Result<String> {
+    unsafe {
+        let value = device.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_FRIENDLY_NAME)?;
+        let text = PropVariantToStringAlloc(&value)?;
+        let name = text.to_string().unwrap_or_default();
+        CoTaskMemFree(Some(text.0 as *const _));
+        Ok(name)
+    }
 }
 
 /// Lives on one thread; Windows calls back on others, which only post messages.
@@ -117,11 +164,7 @@ impl Audio {
             let device = self.devices.GetDefaultAudioEndpoint(eRender, eConsole)?;
             let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
             volume.RegisterControlChangeNotify(&self.callback)?;
-            let value = device.OpenPropertyStore(STGM_READ)?.GetValue(&PKEY_FRIENDLY_NAME)?;
-            let text = PropVariantToStringAlloc(&value)?;
-            let name = text.to_string().unwrap_or_default();
-            CoTaskMemFree(Some(text.0 as *const _));
-            Result::Ok((volume, name))
+            Result::Ok((volume, device_name(&device)?))
         };
         if let Ok((volume, name)) = open() {
             self.output = Some(volume);
@@ -145,6 +188,40 @@ impl Audio {
         if let Some(v) = &self.output {
             let _ = unsafe { v.SetMasterVolumeLevelScalar(level.clamp(0.0, 1.0), std::ptr::null()) };
         }
+    }
+
+    fn default_id(&self, role: ERole) -> Option<String> {
+        unsafe { self.devices.GetDefaultAudioEndpoint(eRender, role) }.and_then(|d| device_id(&d)).ok()
+    }
+
+    /// Every output that is connected, by name.
+    pub fn outputs(&self) -> Vec<Output> {
+        let now = self.default_id(eConsole);
+        let mut list = Vec::new();
+        unsafe {
+            if let Ok(devices) = self.devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) {
+                for d in (0..devices.GetCount().unwrap_or(0)).filter_map(|i| devices.Item(i).ok()) {
+                    if let (Ok(id), Ok(name)) = (device_id(&d), device_name(&d)) {
+                        list.push(Output { name, current: now.as_ref() == Some(&id), id });
+                    }
+                }
+            }
+        }
+        list.sort_by_key(|o| o.name.to_lowercase());
+        list
+    }
+
+    /// Calls keep their own output, unless they were using the same one.
+    pub fn set_output(&self, output: &Output) -> Result<()> {
+        let together = self.default_id(eCommunications) == self.default_id(eConsole);
+        let id: Vec<u16> = output.id.encode_utf16().chain([0]).collect();
+        unsafe {
+            let policy: IPolicyConfig = CoCreateInstance(&POLICY_CONFIG, None, CLSCTX_ALL)?;
+            for role in [eConsole, eMultimedia].into_iter().chain(together.then_some(eCommunications)) {
+                policy.set_default(PCWSTR(id.as_ptr()), role).ok()?;
+            }
+        }
+        Ok(())
     }
 
     /// Programs with sound on any device: with a mixer such as a GoXLR, each
@@ -217,5 +294,29 @@ impl Drop for Audio {
     fn drop(&mut self) {
         self.close();
         let _ = unsafe { self.devices.UnregisterEndpointNotificationCallback(&self.watcher) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
+
+    /// Needs a PC with sound. Chooses the output already in use, so nothing
+    /// changes.
+    #[test]
+    #[ignore]
+    fn lists_and_chooses_outputs() {
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap() };
+        let audio = Audio::new(HWND::default(), 0).unwrap();
+        let list = audio.outputs();
+        let now: Vec<_> = list.iter().filter(|o| o.current).collect();
+        assert_eq!(now.len(), 1);
+        assert_eq!(now[0].name, audio.device);
+        let calls = audio.default_id(eCommunications);
+        audio.set_output(now[0]).unwrap();
+        assert_eq!(audio.outputs(), list);
+        assert_eq!(audio.default_id(eCommunications), calls);
+        println!("{} outputs", list.len());
     }
 }
