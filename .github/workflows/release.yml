@@ -1,29 +1,42 @@
 name: Release
 
-# Publishing a version: change `version` in Cargo.toml, commit, and push a tag
-# with the same number (v0.2.0). The studio offers it to everyone afterwards.
+# To publish a version, change `version` in Cargo.toml and push to main. If
+# that version has no release yet, this builds it, tags it and publishes it.
 on:
   push:
-    tags: ["v*"]
+    branches: [main]
 
 permissions:
   contents: write
 
+concurrency: release
+
 jobs:
   release:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
-      - name: Tag must match Cargo.toml
-        shell: bash
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-      - run: rustup toolchain install stable --profile minimal
-      - run: cargo test --workspace --locked
-      - run: cargo build --release --locked
-      - name: Publish
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - id: version
+        name: Is this version already published?
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | tr -d '\r' | head -n 1)
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "new=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          fi
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: cargo test --workspace --locked
+      - if: steps.version.outputs.new == 'true'
+        run: cargo build --release --locked
+      - if: steps.version.outputs.new == 'true'
+        name: Publish
+        run: |
+          gh release create "${{ steps.version.outputs.tag }}" --target "$GITHUB_SHA" --generate-notes \
             target/release/appcustom-daemon.exe target/release/appcustom-studio.exe

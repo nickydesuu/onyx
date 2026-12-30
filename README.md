@@ -94,7 +94,7 @@ El diseño y sus porqués están en [docs/DISENO.md](docs/DISENO.md).
 
 ## Publicar una versión
 
-Cambia `version` en `Cargo.toml`, haz commit y sube una etiqueta con el mismo número, por ejemplo `v0.2.0`. GitHub la compila y la publica sola.
+Cambia `version` en `Cargo.toml` (por ejemplo, de `0.1.0` a `0.2.0`), ejecuta `cargo check` para que `Cargo.lock` se entere y haz push a `main`. GitHub la prueba, la compila y la publica sola en unos minutos. Con el mismo número no publica nada, solo pasa las pruebas.
 
 ## Licencia
 
