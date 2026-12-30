@@ -2,6 +2,10 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.3.2
+
+- The Windows key opens the launcher while a browser or video player is in full screen. Onyx still steps aside for games.
+
 ## 0.3.1
 
 - Typing "onyx" in the launcher opens Onyx Studio.

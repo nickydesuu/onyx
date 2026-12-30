@@ -130,8 +130,30 @@ pub fn foreground() -> HWND {
     unsafe { GetForegroundWindow() }
 }
 
-/// The display covered by a full-screen game or video, if one has the focus.
-pub fn fullscreen_monitor() -> Option<HMONITOR> {
+/// What covers a display entirely.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Fullscreen {
+    pub monitor: HMONITOR,
+    /// A browser or a video player. Anything else could be a game, and those
+    /// must not find us listening to the keyboard or the mouse.
+    pub video: bool,
+}
+
+/// Only programs known to be harmless: a wrong "no" costs the Windows key, a
+/// wrong "yes" could upset an anti-cheat.
+fn plays_video(exe: &str) -> bool {
+    const KNOWN: [&str; 24] = [
+        "brave.exe", "chrome.exe", "chromium.exe", "msedge.exe", "firefox.exe", "librewolf.exe", "waterfox.exe",
+        "zen.exe", "opera.exe", "opera_gx.exe", "vivaldi.exe", "arc.exe", "thorium.exe", "vlc.exe", "mpv.exe",
+        "mpvnet.exe", "mpc-hc.exe", "mpc-hc64.exe", "mpc-be64.exe", "potplayermini64.exe", "wmplayer.exe",
+        "microsoft.media.player.exe", "plex.exe", "stremio.exe",
+    ];
+    let name = exe.rsplit('\\').next().unwrap_or(exe).to_lowercase();
+    KNOWN.contains(&name.as_str())
+}
+
+/// The full-screen game or video that has the focus, if any.
+pub fn fullscreen() -> Option<Fullscreen> {
     unsafe {
         let hwnd = GetForegroundWindow();
         // The desktop, Start, Search and Task View cover the display too.
@@ -156,7 +178,11 @@ pub fn fullscreen_monitor() -> Option<HMONITOR> {
         GetWindowRect(hwnd, &mut r).ok()?;
         GetMonitorInfoW(monitor, &mut info).ok().ok()?;
         let m = info.rcMonitor;
-        (r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom).then_some(monitor)
+        (r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom).then(|| {
+            let mut pid = 0;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            Fullscreen { monitor, video: exe_path(pid).is_some_and(|e| plays_video(&e)) }
+        })
     }
 }
 
@@ -318,6 +344,16 @@ mod tests {
         assert!(b.try_wait().unwrap().is_none(), "the other one is untouched");
         assert!(end(&[wb]));
         assert!(gone(&mut b));
+    }
+
+    #[test]
+    fn games_are_never_taken_for_videos() {
+        for e in [r"C:\Program Files\BraveSoftware\brave.exe", "VLC.EXE", r"D:\mpc-hc64.exe"] {
+            assert!(plays_video(e), "{e}");
+        }
+        for e in ["", r"C:\Games\FortniteClient-Win64-Shipping.exe", "RobloxPlayerBeta.exe", r"C:\chrome.exe\game.exe"] {
+            assert!(!plays_video(e), "{e}");
+        }
     }
 
     #[test]

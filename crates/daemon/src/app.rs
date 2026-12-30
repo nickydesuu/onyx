@@ -103,6 +103,8 @@ struct App {
     zoom: Option<apps::ZoomWatch>,
     /// Bar that the open card or menu belongs to.
     holder: HWND,
+    /// Full-screen game or video on top.
+    covered: Option<apps::Fullscreen>,
 }
 
 thread_local! {
@@ -164,6 +166,7 @@ pub fn run() -> Result<()> {
             windows: Vec::new(),
             zoom: None,
             holder: HWND::default(),
+            covered: None,
         };
 
         // The guard must exist before anything in Windows changes.
@@ -253,11 +256,21 @@ impl App {
         } else if !self.is_ours(front) {
             self.active = HWND::default();
         }
-        let covered = apps::fullscreen_monitor();
-        if keyboard::set_enabled(covered.is_none() && self.shared.config.launcher.win_key) {
-            log::write(&format!("full screen: {}, foreground {}", covered.is_some(), win_hooks::class_name(front)));
+        // Opening the launcher over a video does not mean the video is gone.
+        if !self.is_ours(front) {
+            let now = apps::fullscreen();
+            if std::mem::replace(&mut self.covered, now) != now {
+                log::write(match now {
+                    None => "full screen: no",
+                    Some(f) if f.video => "full screen: video",
+                    Some(_) => "full screen: maybe a game, not listening",
+                });
+            }
         }
-        mouse::set_enabled(covered.is_none() && self.shared.config.menu.enabled);
+        let free = self.covered.is_none_or(|f| f.video);
+        keyboard::set_enabled(free && self.shared.config.launcher.win_key);
+        mouse::set_enabled(free && self.shared.config.menu.enabled);
+        let covered = self.covered.map(|f| f.monitor);
         for b in &mut self.bars {
             b.set_fullscreen(covered == Some(b.monitor.handle));
             report(b.update(&self.shared, &list, self.active));
