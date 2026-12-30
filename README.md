@@ -31,7 +31,7 @@ To customize it, press the Windows key and type "customize". To update, open **U
 
 ## Back to Windows
 
-Any of these brings the original taskbar back:
+The switch at the bottom left of Onyx Studio turns everything off and on again. Any of these also brings the original taskbar back:
 
 1. `Ctrl+Shift+Alt+R`, which works even if Onyx hangs
 2. Type "Restore Windows" in the launcher

@@ -44,7 +44,8 @@ export global Cfg {
     in-out property <bool> menu: true;
     in-out property <bool> autostart: false;
 
-    in property <bool> running: false;
+    in-out property <bool> running: false;
+    in-out property <bool> in-start-menu: false;
     in property <string> usage;
     in property <string> message;
     in property <bool> dirty: false;
@@ -63,8 +64,9 @@ export global Cfg {
     callback hex-typed(string);
     callback autostart-changed(bool);
     callback undo();
-    callback restore-windows();
-    callback start-bar();
+    // Turns the whole of Onyx on or off.
+    callback power(bool);
+    callback start-menu-changed(bool);
     callback open-folder();
 
     public pure function t(es-text: string, en-text: string) -> string {

@@ -58,7 +58,7 @@ const COMMANDS: [Command; 8] = [
 impl Command {
     fn label(self) -> &'static str {
         match self {
-            Self::Restore => tr("Restaurar Windows", "Restore Windows"),
+            Self::Restore => tr("Desactivar Onyx (restaurar Windows)", "Turn off Onyx (restore Windows)"),
             Self::Reload => tr("Recargar ajustes de la barra", "Reload bar settings"),
             Self::Config => tr("Configurar la barra", "Customize the bar"),
             Self::Lock => tr("Bloquear el equipo", "Lock this PC"),

@@ -17,7 +17,10 @@ use std::{
     cell::RefCell,
     path::PathBuf,
     rc::Rc,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Arc, Mutex,
+    },
     time::Duration,
 };
 use win_hooks::{
@@ -46,6 +49,10 @@ fn explain(p: &update::Problem) -> &'static str {
     match p {
         NothingPublished => tr("Todavía no hay ninguna versión publicada.", "No version has been published yet."),
         Offline => tr("No se ha podido conectar. Comprueba tu conexión.", "Could not connect. Check your connection."),
+        TooManyChecks => tr(
+            "GitHub ha recibido demasiadas consultas desde tu conexión. Prueba dentro de una hora.",
+            "GitHub received too many checks from your connection. Try again in an hour.",
+        ),
         Tampered => tr(
             "El archivo descargado no coincide con el publicado. No se ha instalado nada.",
             "The downloaded file does not match the published one. Nothing was installed.",
@@ -192,11 +199,43 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         }
     });
-    cfg.on_restore_windows(|| {
-        system::run_daemon(&["--restore"]);
+    // Turning on or off takes a moment; the state on screen waits for it.
+    let switching = Arc::new(AtomicBool::new(false));
+    cfg.on_power({
+        let (window, switching) = (window.as_weak(), switching.clone());
+        move |on| {
+            if switching.swap(true, Relaxed) {
+                return;
+            }
+            let Some(w) = window.upgrade() else { return };
+            w.global::<Cfg>().set_running(on);
+            let (window, switching) = (window.clone(), switching.clone());
+            std::thread::spawn(move || {
+                if on {
+                    system::run_daemon(&[]);
+                    for _ in 0..30 {
+                        std::thread::sleep(Duration::from_millis(100));
+                        if daemon_running() {
+                            break;
+                        }
+                    }
+                } else {
+                    system::run_daemon_and_wait(&["--quit"]);
+                }
+                switching.store(false, Relaxed);
+                let _ = window.upgrade_in_event_loop(|w| w.global::<Cfg>().set_running(daemon_running()));
+            });
+        }
     });
-    cfg.on_start_bar(|| {
-        system::run_daemon(&[]);
+    cfg.set_in_start_menu(system::in_start_menu());
+    cfg.on_start_menu_changed({
+        let window = window.as_weak();
+        move |on| {
+            let Some(window) = window.upgrade() else { return };
+            if !system::set_in_start_menu(on) {
+                window.global::<Cfg>().set_in_start_menu(!on);
+            }
+        }
     });
     cfg.on_open_folder(|| system::open_folder(&files::home()));
 
@@ -259,7 +298,9 @@ fn main() -> Result<(), slint::PlatformError> {
         move || {
             let Some(window) = window.upgrade() else { return };
             let cfg = window.global::<Cfg>();
-            cfg.set_running(daemon_running());
+            if !switching.load(Relaxed) {
+                cfg.set_running(daemon_running());
+            }
             if let Some(mb) = system::daemon_memory() {
                 let word = tr("de memoria", "of memory");
                 cfg.set_usage(format!("{mb:.0} MB {word}").into());

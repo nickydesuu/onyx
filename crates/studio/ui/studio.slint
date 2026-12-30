@@ -165,6 +165,31 @@ export component Studio inherits Window {
                 NavItem { icon: "\u{e896}"; text: Cfg.t("Actualizaciones", "Updates"); selected: root.page == 5; clicked => { root.page = 5; } }
                 Rectangle { vertical-stretch: 1; }
                 if Cfg.message != "": Hint { text: Cfg.message; color: #ffb4a8; }
+                Rectangle {
+                    height: 62px;
+                    border-radius: 14px;
+                    background: Ink.panel;
+                    border-width: 1px;
+                    border-color: Cfg.running ? Cfg.accent.with-alpha(0.45) : Ink.line;
+                    animate border-color { duration: 200ms; }
+                    HorizontalLayout {
+                        padding-left: 14px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            horizontal-stretch: 1;
+                            Label { text: "Onyx"; font-weight: 600; }
+                            Hint { text: Cfg.running ? Cfg.t("Activado", "On") : Cfg.t("Desactivado", "Off"); wrap: no-wrap; }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Toggle { on <=> Cfg.running; toggled(on) => { Cfg.power(on); } }
+                        }
+                    }
+                }
+                Rectangle { height: 6px; }
                 Action {
                     text: Cfg.t("Deshacer cambios", "Undo changes");
                     active: Cfg.dirty;
@@ -406,6 +431,11 @@ export component Studio inherits Window {
                         title: Cfg.t("Abrir al iniciar Windows", "Start with Windows");
                         Toggle { on <=> Cfg.autostart; toggled(on) => { Cfg.autostart-changed(on); } }
                     }
+                    Row {
+                        title: Cfg.t("Onyx en el menú Inicio", "Onyx in the Start menu");
+                        hint: Cfg.t("Para volver a esta ventana cuando Onyx está desactivado.", "To come back to this window while Onyx is off.");
+                        Toggle { on <=> Cfg.in-start-menu; toggled(on) => { Cfg.start-menu-changed(on); } }
+                    }
                 }
             }
 
@@ -452,8 +482,11 @@ export component Studio inherits Window {
                     Row {
                         title: Cfg.running ? Cfg.t("La barra está en marcha", "The bar is running") : Cfg.t("La barra está cerrada", "The bar is not running");
                         hint: Cfg.running ? Cfg.usage : Cfg.t("Estás usando la barra de Windows.", "You are using the Windows taskbar.");
-                        if !Cfg.running: Action { text: Cfg.t("Abrir la barra", "Start the bar"); strong: true; clicked => { Cfg.start-bar(); } }
-                        if Cfg.running: Action { text: Cfg.t("Restaurar Windows", "Restore Windows"); clicked => { Cfg.restore-windows(); } }
+                        Action {
+                            text: Cfg.running ? Cfg.t("Desactivar Onyx", "Turn Onyx off") : Cfg.t("Activar Onyx", "Turn Onyx on");
+                            strong: !Cfg.running;
+                            clicked => { Cfg.power(!Cfg.running); }
+                        }
                     }
                 }
                 Card {

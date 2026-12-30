@@ -23,7 +23,7 @@ Barra de tareas y lanzador para Windows 11, escritos en Rust. Sustituyen a los d
 
 ## Volver a Windows
 
-Cualquiera de estas opciones restaura la barra original:
+El interruptor de abajo a la izquierda en el configurador lo desactiva y activa todo. Estas opciones también restauran la barra original:
 
 1. `Ctrl+Mayús+Alt+R`
 2. Escribir "Restaurar Windows" en el lanzador

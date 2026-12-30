@@ -490,7 +490,7 @@ fn bar_entries() -> Vec<Entry> {
         Entry::new('\u{E713}', tr("Configurar la barra", "Customize the bar"), Action::Studio),
         Entry::new('\u{E9D9}', tr("Administrador de tareas", "Task Manager"), Action::TaskManager),
         Entry::line(),
-        Entry::new('\u{E7A7}', tr("Restaurar Windows", "Restore Windows"), Action::RestoreWindows),
+        Entry::new('\u{E7E8}', tr("Desactivar Onyx", "Turn off Onyx"), Action::RestoreWindows),
     ]
 }
 

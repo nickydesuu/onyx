@@ -30,6 +30,8 @@ pub enum Problem {
     /// No release yet, or the repository is private.
     NothingPublished,
     Offline,
+    /// GitHub allows 60 questions per hour from each connection.
+    TooManyChecks,
     /// The file is not the one that was published.
     Tampered,
     /// The release lacks a program or its checksum.
@@ -77,6 +79,7 @@ pub fn current() -> &'static str {
 pub fn check() -> Result<Option<Release>, Problem> {
     let body = http::get(LATEST, 4 * 1024 * 1024, |_| {}).map_err(|e| match e {
         http::Error::Status(404) => Problem::NothingPublished,
+        http::Error::Status(403 | 429) => Problem::TooManyChecks,
         _ => Problem::Offline,
     })?;
     newer(&body, current())
