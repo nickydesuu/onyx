@@ -2,6 +2,10 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.4.9
+
+- If one of the two programs is missing, Onyx offers to download it. Before, searching for Onyx without `onyx-studio.exe` tried to open the settings file, and Windows did not know what to open it with.
+
 ## 0.4.8
 
 - Pinned apps keep opening after they update, also those whose folder has the version in its name. Existing pins are fixed by themselves.

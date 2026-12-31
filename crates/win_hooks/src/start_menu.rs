@@ -1,6 +1,7 @@
 //! Entry of Onyx in the user's own Start menu, which is also what makes it show
 //! up in searches. It opens the studio.
 
+use crate::release::STUDIO;
 use std::path::{Path, PathBuf};
 use windows::{
     core::{Interface, Result, HSTRING},
@@ -11,8 +12,6 @@ use windows::{
         UI::Shell::{IShellLinkW, ShellLink},
     },
 };
-
-const STUDIO: &str = "onyx-studio.exe";
 
 fn shortcut() -> Option<PathBuf> {
     let programs = PathBuf::from(std::env::var_os("APPDATA")?).join("Microsoft\\Windows\\Start Menu\\Programs");

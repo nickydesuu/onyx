@@ -32,7 +32,6 @@ const W: f32 = 640.0;
 const H: f32 = 478.0;
 /// Key of the program's own icon.
 const OWN_ICON: &str = "onyx";
-const STUDIO: &str = "onyx-studio.exe";
 const HEAD: f32 = 68.0;
 const FOOT: f32 = 48.0;
 /// Buttons at the bottom right, in this order.
@@ -134,11 +133,6 @@ impl Command {
         let names = std::iter::once(self.label()).chain(self.also().iter().copied());
         names.filter_map(|n| search::score(query, &search::fold(n))).max().filter(|s| *s >= 2000)
     }
-}
-
-/// The studio, next to this program.
-pub fn studio() -> Option<std::path::PathBuf> {
-    std::env::current_exe().ok().map(|p| p.with_file_name(STUDIO)).filter(|p| p.exists())
 }
 
 #[derive(Clone)]
@@ -342,7 +336,7 @@ impl Launcher {
                 .apps
                 .iter()
                 // Its Start menu entry would repeat our own result.
-                .filter(|a| !a.id.to_lowercase().ends_with(STUDIO))
+                .filter(|a| !a.id.to_lowercase().ends_with(win_hooks::release::STUDIO))
                 .filter_map(|a| {
                     let score = search::score(&query, &search::fold(&a.name))?;
                     Some((score + uses(a).min(50) * 4, Entry::App(a.clone())))
@@ -358,7 +352,8 @@ impl Launcher {
             match e {
                 Entry::App(a) => s.want_icon(&a.id, vec![format!("{APPS_FOLDER}{}", a.id)]),
                 Entry::Command(Command::Config) => {
-                    let path = studio().map(|p| p.to_string_lossy().into_owned());
+                    let own = crate::studio::path().or_else(|| std::env::current_exe().ok());
+                    let path = own.map(|p| p.to_string_lossy().into_owned());
                     s.want_icon(OWN_ICON, path.into_iter().collect());
                 }
                 Entry::Command(_) => {}

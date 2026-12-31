@@ -3136,7 +3136,7 @@ dependencies = [
 
 [[package]]
 name = "onyx"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "serde",
  "shell-core",
@@ -3149,11 +3149,9 @@ dependencies = [
 
 [[package]]
 name = "onyx-studio"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "serde",
- "serde_json",
- "sha2",
  "shell-core",
  "slint",
  "slint-build",
@@ -3930,7 +3928,7 @@ dependencies = [
 
 [[package]]
 name = "shell-core"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "serde",
  "toml 0.8.23",
@@ -3939,7 +3937,7 @@ dependencies = [
 
 [[package]]
 name = "shell-ui"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "windows",
  "windows-numerics",
@@ -5265,8 +5263,11 @@ dependencies = [
 
 [[package]]
 name = "win-hooks"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
+ "serde",
+ "serde_json",
+ "sha2",
  "shell-core",
  "windows",
  "windows-core",

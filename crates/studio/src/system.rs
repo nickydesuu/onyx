@@ -1,7 +1,11 @@
 //! The few things the studio asks Windows for.
 
 use std::{path::PathBuf, process::Command};
-use win_hooks::{autostart, start_menu};
+use win_hooks::{
+    autostart,
+    release::{self, BAR as DAEMON},
+    start_menu,
+};
 use windows::{
     core::{w, HSTRING},
     Win32::{
@@ -21,8 +25,6 @@ use windows::{
     },
 };
 
-const DAEMON: &str = "onyx.exe";
-
 pub fn spanish() -> bool {
     unsafe { GetUserDefaultUILanguage() & 0x3FF == 0x0A }
 }
@@ -30,6 +32,21 @@ pub fn spanish() -> bool {
 pub fn daemon_path() -> Option<PathBuf> {
     let p = std::env::current_exe().ok()?.with_file_name(DAEMON);
     p.exists().then_some(p)
+}
+
+/// Downloads the bar if only this program was. Without it nothing could be set
+/// up on the first run, so that is done now.
+pub fn bring_daemon() -> bool {
+    if daemon_path().is_some() {
+        return true;
+    }
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let Some(dir) = exe.parent() else { return false };
+    if release::fetch(DAEMON, env!("CARGO_PKG_VERSION"), dir).is_err() {
+        return false;
+    }
+    start_menu::add(&exe);
+    set_autostart(true)
 }
 
 pub fn run_daemon(args: &[&str]) -> bool {

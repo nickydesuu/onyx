@@ -8,6 +8,7 @@ use crate::{
     log,
     menu::{Action, AppInfo, Menu, TrayInfo},
     status::{Status, Zone},
+    studio,
     win,
 };
 use shell_core::{
@@ -663,10 +664,7 @@ impl App {
             Command::Speed(speed) => {
                 self.change_config(|c| c.motion.speed = speed);
             }
-            Command::Config => {
-                let target = launcher::studio().unwrap_or_else(config_path);
-                launcher::open(target.to_string_lossy().into_owned());
-            }
+            Command::Config => studio::open(),
             Command::Lock => {
                 let _ = unsafe { LockWorkStation() };
             }

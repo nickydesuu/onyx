@@ -3,7 +3,6 @@
 //! Visual editor for `config.toml`. Every change is saved and shown by the real
 //! bar at once; nothing of this program stays running after it closes.
 
-mod http;
 mod system;
 mod update;
 
@@ -244,9 +243,11 @@ fn main() -> Result<(), slint::PlatformError> {
             w.global::<Cfg>().set_running(on);
             let (window, switching) = (window.clone(), switching.clone());
             std::thread::spawn(move || {
+                let mut missing = false;
                 if on {
+                    missing = !system::bring_daemon();
                     system::run_daemon(&[]);
-                    for _ in 0..30 {
+                    for _ in 0..if missing { 0 } else { 30 } {
                         std::thread::sleep(Duration::from_millis(100));
                         if daemon_running() || paused() {
                             break;
@@ -256,9 +257,18 @@ fn main() -> Result<(), slint::PlatformError> {
                     system::run_daemon_and_wait(&["--quit"]);
                 }
                 switching.store(false, Relaxed);
-                let _ = window.upgrade_in_event_loop(|w| {
+                let _ = window.upgrade_in_event_loop(move |w| {
                     w.global::<Cfg>().set_paused(paused());
                     w.global::<Cfg>().set_running(daemon_running() || paused());
+                    w.global::<Cfg>().set_autostart(win_hooks::autostart::is_on());
+                    w.global::<Cfg>().set_in_start_menu(win_hooks::start_menu::is_there());
+                    if missing {
+                        let text = tr(
+                            "Falta onyx.exe y no se ha podido descargar. Ponlo en la misma carpeta que este programa.",
+                            "onyx.exe is missing and could not be downloaded. Put it in the same folder as this program.",
+                        );
+                        w.global::<Cfg>().set_message(text.into());
+                    }
                 });
             });
         }
