@@ -8,7 +8,7 @@ mod update;
 
 use shell_core::{
     board::{self, Card as BoardCard, Widget},
-    config::{BarRule, Clock, Config, Extra, GameMode, Home, Panel, Player, Source, Speed, StartIcon, StatusArea, Style, Theme, AUTO},
+    config::{BarRule, Clock, Config, Extra, GameMode, Home, Motion, Panel, Player, Previews, Source, Speed, StartIcon, StatusArea, Style, Theme, AUTO},
     files,
     lang::{self, tr, Language},
     presets::PRESETS,
@@ -33,7 +33,8 @@ use win_hooks::{
 slint::include_modules!();
 
 const LANGUAGES: [Language; 3] = [Language::Auto, Language::Es, Language::En];
-const SPEEDS: [Speed; 4] = [Speed::Slow, Speed::Normal, Speed::Fast, Speed::Off];
+/// In the order of the buttons on the Behavior page.
+const SPEEDS: [Speed; 5] = [Speed::Slow, Speed::Normal, Speed::Fast, Speed::VeryFast, Speed::Off];
 
 const HOMES: [Home; 5] = [Home::Used, Home::Pinned, Home::All, Home::List, Home::Search];
 const STYLES: [Style; 3] = [Style::Dock, Style::Capsule, Style::Edge];
@@ -741,6 +742,8 @@ fn show(window: &Studio, s: &State) {
     cfg.set_player_hides_clock(player.hide_clock);
     cfg.set_player_cover(player.cover);
     cfg.set_player_width(player.width);
+    cfg.set_previews(s.config.previews.enabled);
+    cfg.set_preview_music(s.config.previews.music);
     let panel = &s.config.panel;
     cfg.set_panel_connections(panel.connections);
     cfg.set_panel_volume(panel.volume);
@@ -748,7 +751,13 @@ fn show(window: &Studio, s: &State) {
     cfg.set_panel_music(panel.music);
     show_panel_themes(window, panel);
 
-    cfg.set_speed(SPEEDS.iter().position(|v| *v == s.config.motion.speed).unwrap_or(1) as i32);
+    let motion = &s.config.motion;
+    let button = SPEEDS.iter().position(|v| *v == motion.speed).unwrap_or(1) as i32;
+    // -1 is a speed of their own.
+    cfg.set_speed(if motion.custom.is_some() { -1 } else { button });
+    if motion.duration() > 0.0 {
+        cfg.set_speed_percent(100.0 / motion.duration());
+    }
     cfg.set_win_key(s.config.launcher.win_key);
     cfg.set_menu(s.config.menu.enabled);
     cfg.set_game_mode((s.config.games.mode == GameMode::Off) as i32);
@@ -794,7 +803,10 @@ fn read(window: &Studio, s: &mut State) {
         theme.accent = cfg.get_hex().to_string();
     }
     s.config.theme = theme;
-    s.config.motion.speed = SPEEDS[(cfg.get_speed().max(0) as usize).min(3)];
+    s.config.motion = match usize::try_from(cfg.get_speed()) {
+        Ok(i) => Motion { speed: SPEEDS[i.min(SPEEDS.len() - 1)], custom: None },
+        Err(_) => Motion { custom: Some(cfg.get_speed_percent() / 100.0), ..s.config.motion.clone() },
+    };
     s.config.launcher.win_key = cfg.get_win_key();
     // Each icon brings its own size until the user moves the slider.
     let now = cfg.get_start_size();
@@ -840,6 +852,7 @@ fn read(window: &Studio, s: &mut State) {
         cover: cfg.get_player_cover(),
         width: cfg.get_player_width(),
     };
+    s.config.previews = Previews { enabled: cfg.get_previews(), music: cfg.get_preview_music() };
     s.config.panel = Panel {
         connections: cfg.get_panel_connections(),
         volume: cfg.get_panel_volume(),
@@ -980,7 +993,7 @@ mod tests {
         }
         assert_eq!(grabbed.map(|c| c.x), Some(start.x + 2), "from {start:?}");
         assert_eq!(saves.get(), 1);
-        for (page, style) in [(0, 0), (1, 1), (2, 0), (2, 1), (2, 2), (7, 1), (8, 1), (9, 0), (9, 1), (10, 0)] {
+        for (page, style) in [(0, 0), (1, 1), (2, 0), (2, 1), (2, 2), (7, 1), (8, 1), (9, 0), (9, 1), (10, 0), (3, 0)] {
             window.set_page(page);
             cfg.set_bar_style(style);
             cfg.set_player_on(page == 9);

@@ -5,7 +5,10 @@ use windows::{
         Graphics::Gdi::*,
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
-            WindowsAndMessaging::{GetCursorPos, EDD_GET_DEVICE_INTERFACE_NAME, MONITORINFOF_PRIMARY},
+            WindowsAndMessaging::{
+                GetCursorPos, SystemParametersInfoW, EDD_GET_DEVICE_INTERFACE_NAME, MONITORINFOF_PRIMARY, SPIF_SENDCHANGE,
+                SPI_SETWORKAREA,
+            },
         },
     },
 };
@@ -56,6 +59,20 @@ pub fn friendly_name(device_path: &str) -> Option<String> {
             (ok && same).then(|| text(&name.monitorFriendlyDeviceName)).filter(|n| !n.is_empty())
         })
     }
+}
+
+/// Where the space for maximised windows ends, at the bottom.
+pub fn work_bottom(handle: HMONITOR) -> Option<i32> {
+    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    unsafe { GetMonitorInfoW(handle, &mut info) }.as_bool().then_some(info.rcWork.bottom)
+}
+
+/// Sets where maximised windows go on the display that holds `r`. Explorer does
+/// it by itself for docked bars, but not on the display of its hidden taskbar.
+pub fn set_work_area(r: RECT) {
+    let mut r = r;
+    let area = Some(&mut r as *mut _ as *mut _);
+    let _ = unsafe { SystemParametersInfoW(SPI_SETWORKAREA, 0, area, SPIF_SENDCHANGE) };
 }
 
 /// The display the mouse is on.

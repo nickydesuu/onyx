@@ -134,6 +134,10 @@ export global Cfg {
     in-out property <bool> player-cover: true;
     in-out property <float> player-width: 250;
 
+    // The windows of an app in small, when the mouse rests on it
+    in-out property <bool> previews: true;
+    in-out property <bool> preview-music: true;
+
     // What the control panel holds
     in-out property <bool> panel-connections: true;
     in-out property <bool> panel-volume: true;
@@ -162,7 +166,7 @@ export global Cfg {
     in-out property <int> bar-style: 0;
     out property <bool> floats: bar-style != 2;
     out property <bool> capsule: bar-style == 1;
-    in-out property <bool> auto-hide: true;
+    in-out property <bool> auto-hide: false;
     in-out property <bool> stretch: true;
     in-out property <float> height: 56;
     in-out property <float> icon: 32;
@@ -173,7 +177,9 @@ export global Cfg {
 
     // 0 same as Windows, 1 Spanish, 2 English
     in-out property <int> language: 0;
+    // -1 when it is chosen with the slider
     in-out property <int> speed: 1;
+    in-out property <float> speed-percent: 100;
     in-out property <bool> win-key: true;
     in-out property <bool> menu: true;
     // 0 stays without listening, 1 turns off
@@ -385,7 +391,9 @@ export component Segmented inherits Rectangle {
     border-radius: 11px;
     background: #ffffff10;
     Rectangle {
-        x: 3px + root.current * root.cell;
+        // None of them
+        visible: root.current >= 0;
+        x: 3px + max(0, root.current) * root.cell;
         width: root.cell;
         height: 30px;
         border-radius: 8px;

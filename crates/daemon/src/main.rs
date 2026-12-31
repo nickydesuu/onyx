@@ -7,6 +7,7 @@ mod guard;
 mod launcher;
 mod log;
 mod menu;
+mod peek;
 mod status;
 mod studio;
 mod widgets;

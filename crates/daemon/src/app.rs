@@ -7,12 +7,13 @@ use crate::{
     launcher::{self, Command, Launcher},
     log,
     menu::{Action, AppInfo, Menu},
+    peek::{self, Peek},
     status::{Part, Status, Zone},
     studio,
     win,
 };
 use shell_core::{
-    config::{Config, Extra, GameMode, Pin, StartIcon},
+    config::{Config, Extra, GameMode, Motion, Pin, StartIcon},
     files, lang,
 };
 use shell_ui::{
@@ -36,7 +37,7 @@ use windows::{
             Accessibility::{SetWinEventHook, HWINEVENTHOOK},
             Controls::WM_MOUSELEAVE,
             Input::KeyboardAndMouse::{TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT},
-            Shell::ABN_FULLSCREENAPP,
+            Shell::{ABN_FULLSCREENAPP, ABN_POSCHANGED},
             WindowsAndMessaging::*,
         },
     },
@@ -68,6 +69,7 @@ const TIMER_GAMES: usize = 5;
 const TIMER_FRONT: usize = 6;
 const TIMER_BACK: usize = 7;
 const TIMER_LOCK: usize = 8;
+const TIMER_SPACE: usize = 9;
 
 const ICON_PX: u32 = 64;
 
@@ -94,7 +96,7 @@ impl Shared {
     /// Colors, font and speed of everything that is drawn.
     fn dress(&mut self) {
         let theme = &self.config.theme;
-        self.gfx.time_scale = self.config.motion.speed.duration();
+        self.gfx.time_scale = self.config.motion.duration();
         self.gfx.font = theme.font.as_str().into();
         self.gfx.ink = theme.text_rgb();
         self.gfx.paper = theme.background_rgb();
@@ -173,6 +175,7 @@ struct App {
     launcher: Launcher,
     flyout: Flyout,
     menu: Menu,
+    peek: Peek,
     /// When the card last closed. Clicking its button closes it first, by
     /// taking the focus away, and must not open it again.
     flyout_closed: std::time::Instant,
@@ -253,6 +256,7 @@ pub fn run() -> Result<()> {
         let launcher = Launcher::new(&shared)?;
         let flyout = Flyout::new(&shared)?;
         let menu = Menu::new(&shared)?;
+        let peek = Peek::new(&shared)?;
         shared.loader.request(Request::Apps);
         let mut app = App {
             control,
@@ -261,6 +265,7 @@ pub fn run() -> Result<()> {
             launcher,
             flyout,
             menu,
+            peek,
             flyout_closed: std::time::Instant::now(),
             app_menu: None,
             explorer: 0,
@@ -341,6 +346,84 @@ impl App {
         self.preview();
         self.refresh();
         self.tick(true);
+        self.check_space_soon();
+    }
+
+    /// Once Explorer has finished moving things around.
+    fn check_space_soon(&self) {
+        unsafe { SetTimer(Some(self.control), TIMER_SPACE, 1200, None) };
+    }
+
+    /// The mouse is over an app of a bar, or over none.
+    fn rest_on(&mut self, bar: HWND, app: Option<(String, Vec<HWND>, i32)>) {
+        if !self.shared.config.previews.enabled || self.flyout.open.is_some() || self.menu.open {
+            return;
+        }
+        let target = app.map(|(key, windows, x)| peek::Target { key, windows, x, bar });
+        if target.is_some() && self.peek.open.is_none() {
+            if let Some(m) = self.shared.status.media.as_ref().filter(|_| self.shared.config.previews.music) {
+                m.look();
+            }
+        }
+        if self.peek.over(target) {
+            self.open_peek();
+        }
+    }
+
+    fn open_peek(&mut self) {
+        let Some(t) = self.peek.waiting() else { return };
+        let Some(b) = self.bars.iter().find(|b| b.hwnd == t.bar) else { return };
+        let (top, rect, scale) = (b.top(), b.monitor.rect, b.monitor.scale);
+        let song = self.song_of(&t.key);
+        report(self.peek.show(&self.shared, t, song, top, rect, scale));
+    }
+
+    /// What an app of the bar is playing, if the user wants to see it.
+    fn song_of(&self, key: &str) -> Option<media::Player> {
+        if !self.shared.config.previews.music || self.shared.status.media.is_none() {
+            return None;
+        }
+        let w = self.windows.iter().find(|w| w.group() == key);
+        let (id, exe) = w.map_or((Some(key), key), |w| (w.app_id.as_deref(), w.exe.as_str()));
+        media::players().into_iter().find(|p| p.is_from(id, exe) || p.is_from(Some(key), key))
+    }
+
+    fn peek_message(&mut self, msg: u32, wp: WPARAM, x: i32, y: i32) {
+        let s = &self.shared;
+        match msg {
+            WM_MOUSEMOVE => {
+                track_leave(self.peek.hwnd);
+                report(self.peek.mouse(s, Some((x, y))));
+            }
+            WM_MOUSELEAVE => report(self.peek.mouse(s, None)),
+            WM_LBUTTONUP | WM_MBUTTONUP => match self.peek.click(x, y) {
+                Some(peek::Hit::Song(c)) => {
+                    if let (Some(m), Some(app)) = (&s.status.media, self.peek.player()) {
+                        m.order_to(app, c);
+                    }
+                }
+                Some(peek::Hit::Close(h)) => {
+                    apps::close(h);
+                    report(self.peek.hide(s));
+                }
+                // The middle button closes, as on the taskbar of Windows.
+                Some(peek::Hit::Focus(h)) => {
+                    if msg == WM_MBUTTONUP { apps::close(h) } else { apps::activate(h) }
+                    report(self.peek.hide(s));
+                }
+                None => {}
+            },
+            WM_TIMER => {
+                let _ = unsafe { KillTimer(Some(self.peek.hwnd), wp.0) };
+                match wp.0 {
+                    peek::TIMER_OPEN => self.open_peek(),
+                    peek::TIMER_CLOSE => report(self.peek.hide(s)),
+                    _ if self.peek.open.is_none() => win::show(self.peek.hwnd, false),
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
     }
 
     fn add_bar(&mut self, m: monitors::Monitor, rule: shell_core::config::BarRule) {
@@ -394,6 +477,7 @@ impl App {
         for b in &mut self.bars {
             b.set_fullscreen(covered == Some(b.monitor.handle));
             report(b.update(&self.shared, &list, self.active));
+            b.keep_space();
         }
         self.windows = list;
         if let Some(name) = games::among(&self.windows, &self.shared.config.games.list) {
@@ -449,7 +533,7 @@ impl App {
     }
 
     fn is_ours(&self, h: HWND) -> bool {
-        h == self.launcher.hwnd || h == self.flyout.hwnd || self.menu.owns(h) || self.bars.iter().any(|b| b.hwnd == h)
+        h == self.launcher.hwnd || h == self.flyout.hwnd || h == self.peek.hwnd || self.menu.owns(h) || self.bars.iter().any(|b| b.hwnd == h)
     }
 
     fn tick(&mut self, minute: bool) {
@@ -799,6 +883,7 @@ impl App {
         self.shared.dress();
         self.shared.status.configure(&self.shared.config, self.control, STATUS_MESSAGES);
         self.shared.want_cover();
+        report(self.peek.hide(&self.shared));
         if looks_changed {
             report(self.launcher.refresh(&self.shared));
         }
@@ -832,6 +917,7 @@ impl App {
         drop(bars);
         self.preview();
         self.refresh();
+        self.check_space_soon();
         if clock_changed {
             // Seconds need the clock to run faster, or no longer.
             self.tick(false);
@@ -853,7 +939,7 @@ impl App {
             }
             Command::Reload => self.reload(),
             Command::Speed(speed) => {
-                self.change_config(|c| c.motion.speed = speed);
+                self.change_config(|c| c.motion = Motion { speed, custom: None });
             }
             Command::Config => studio::open(),
             Command::Lock => {
@@ -934,6 +1020,13 @@ impl App {
             MSG_MEDIA => {
                 self.shared.want_cover();
                 self.song_changed();
+                if let Some(key) = self.peek.open.as_ref().map(|t| t.key.clone()) {
+                    let song = self.song_of(&key);
+                    report(self.peek.set_song(&self.shared, song));
+                    if let Some(m) = &self.shared.status.media {
+                        m.look();
+                    }
+                }
             }
             MSG_BRIGHTNESS => {
                 self.flyout.read_light();
@@ -974,6 +1067,7 @@ impl App {
                         }
                     }
                     TIMER_LOCK => apps::lock_front(),
+                    TIMER_SPACE => self.bars.iter_mut().for_each(Bar::keep_space),
                     TIMER_BACK if !self.launcher.open && self.returns > 0 => {
                         self.returns -= 1;
                         if !apps::give_back_focus() {
@@ -1025,9 +1119,10 @@ impl App {
     fn message(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) {
         self.dispatch(hwnd, msg, wp, lp);
         let held = self.flyout.open.is_some() || self.menu.open;
+        let previewed = self.peek.open.as_ref().map(|t| t.bar);
         let mut ended = false;
         for b in &mut self.bars {
-            b.pinned = held && b.hwnd == self.holder;
+            b.pinned = (held && b.hwnd == self.holder) || previewed == Some(b.hwnd);
             // With a game or a video on top the mouse cannot bring the bar out.
             let wanted = b.pinned || (self.launcher.open && self.launcher.monitor == b.monitor.handle);
             let peek = b.is_covered() && wanted;
@@ -1079,6 +1174,9 @@ impl App {
         if self.menu.owns(hwnd) {
             return self.menu_message(hwnd, msg, wp, x, y);
         }
+        if hwnd == self.peek.hwnd {
+            return self.peek_message(msg, wp, x, y);
+        }
         if hwnd == self.flyout.hwnd {
             return self.card_message(msg, wp, lp, x, y);
         }
@@ -1087,6 +1185,10 @@ impl App {
                 b.sensor_touched();
             }
             return;
+        }
+        if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONUP) {
+            let key = self.bars.iter().find(|b| b.hwnd == hwnd).and_then(|b| b.app_at(x, y)).map(|a| a.0);
+            report(self.peek.dismiss(&self.shared, key));
         }
         let Some(b) = self.bars.iter_mut().find(|b| b.hwnd == hwnd) else { return };
         let s = &self.shared;
@@ -1098,8 +1200,13 @@ impl App {
                     report(b.cancel_drag(s));
                 }
                 report(b.mouse(s, Some((x, y))));
+                let app = b.app_at(x, y).filter(|_| wp.0 & 1 == 0);
+                self.rest_on(hwnd, app);
             }
-            WM_MOUSELEAVE => report(b.mouse(s, None)),
+            WM_MOUSELEAVE => {
+                report(b.mouse(s, None));
+                self.rest_on(hwnd, None);
+            }
             WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_RBUTTONUP => {
                 if let Some(Zone::Tray(id)) = b.zone_at(x, y) {
                     match msg {
@@ -1147,6 +1254,7 @@ impl App {
             MSG_APPBAR if wp.0 as u32 == ABN_FULLSCREENAPP => unsafe {
                 SetTimer(Some(self.control), TIMER_WINDOWS, 60, None);
             },
+            MSG_APPBAR if wp.0 as u32 == ABN_POSCHANGED => self.check_space_soon(),
             _ => {}
         }
     }
@@ -1420,6 +1528,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         WM_ACTIVATE if wp.0 as u32 & 0xFFFF == WA_INACTIVE => {
             let _ = unsafe { PostMessageW(Some(control), MSG_DEACTIVATED, WPARAM(hwnd.0 as usize), LPARAM(0)) };
         }
+        // Miniatures: the card below is what has to react.
+        WM_NCHITTEST if win::is_let_through(hwnd) => return LRESULT(HTTRANSPARENT as isize),
         WM_MOUSEACTIVATE if hwnd != control => {
             let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
             if ex & WS_EX_NOACTIVATE.0 != 0 {
@@ -1580,8 +1690,57 @@ mod tests {
             let mut card = Flyout::new(&s).unwrap();
             card.set_network(network::state());
             card.set_bluetooth(bluetooth::state());
+            let mut peek = Peek::new(&s).unwrap();
+            let playing = media::Player { app: "Brave".into(), title: "Una canción".into(), artist: "Alguien".into(), playing: true };
+            let key = s.config.pin[0].key.clone();
+            save("peek", s.gfx.snapshot(440.0, 230.0, 1.5, |c| peek.picture(&s, c, &key, &["Una web - Brave", "Otra ventana con un título muy largo - Brave"], Some(playing))).unwrap());
             save("song", s.gfx.snapshot(300.0, 512.0, 1.5, |c| card.song_picture(&s, c)).unwrap());
             save("panel", s.gfx.snapshot(340.0, 420.0, 1.5, |c| card.picture(&s, c)).unwrap());
+        }
+    }
+
+    /// Shows the preview of a few open windows on the last display for a moment,
+    /// without the mouse or the focus.
+    #[test]
+    #[ignore]
+    fn shows_a_preview() {
+        unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        unsafe {
+            use windows::Win32::UI::HiDpi::*;
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            win::register(Some(plain)).unwrap();
+            let control = win::create(w!("Onyx looks"), WS_EX_TOOLWINDOW, RECT::default()).unwrap();
+            let mut s = Shared {
+                gfx: Gfx::new().unwrap(),
+                config: Config::default(),
+                loader: Loader::new(control, MSG_REPLY, ICON_PX),
+                status: Status::new(control, MSG_AUDIO, MSG_NETWORK),
+                icons: HashMap::new(),
+                cover: None,
+                cover_id: 0,
+                wanted: RefCell::default(),
+            };
+            s.dress();
+            let m = monitors::all().into_iter().min_by_key(|m| m.primary).unwrap();
+            let windows: Vec<HWND> = apps::all().into_iter().map(|w| w.hwnd).take(3).collect();
+            let mut peek = Peek::new(&s).unwrap();
+            let x = (m.rect.left + m.rect.right) / 2;
+            let t = peek::Target { key: "k".into(), windows: windows.clone(), x, bar: control };
+            peek.show(&s, t, None, m.rect.bottom - 44, m.rect, m.scale).unwrap();
+            let start = std::time::Instant::now();
+            while start.elapsed().as_millis() < 2200 {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            // Below the title, the first window; at the end of it, its cross.
+            assert_eq!(peek.click(60, 90), Some(peek::Hit::Focus(windows[0])));
+            assert_eq!(peek.click(205, 22), Some(peek::Hit::Close(windows[0])));
         }
     }
 

@@ -87,6 +87,15 @@ pub fn system_spanish() -> bool {
     unsafe { GetUserDefaultUILanguage() & 0x3FF == 0x0A }
 }
 
+/// Marks a window of ours so that the mouse goes to the one below.
+pub fn let_through(hwnd: HWND) {
+    unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 1) };
+}
+
+pub fn is_let_through(hwnd: HWND) -> bool {
+    unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 1 }
+}
+
 /// Sends every mouse message to `hwnd` until released.
 pub fn capture_mouse(hwnd: HWND) {
     unsafe { SetCapture(hwnd) };

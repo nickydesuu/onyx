@@ -61,6 +61,33 @@ fn is_spotify(app: &str) -> bool {
     app.to_lowercase().contains("spotify")
 }
 
+/// Any program with something to play, whatever the bar shows.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Player {
+    pub app: String,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+}
+
+impl Player {
+    /// Whether it is that program. Each one names itself in its own way.
+    pub fn is_from(&self, app_id: Option<&str>, exe: &str) -> bool {
+        let same = |a: &str| !a.is_empty() && a.eq_ignore_ascii_case(&self.app);
+        let file = exe.rsplit('\\').next().unwrap_or_default();
+        let stem = file.rsplit_once('.').map_or(file, |f| f.0);
+        let id = app_id.unwrap_or_default();
+        same(id) || same(file) || same(stem) || same(id.split('.').next().unwrap_or_default())
+    }
+}
+
+static PLAYERS: Mutex<Vec<Player>> = Mutex::new(Vec::new());
+
+/// As of the last `Monitor::look`.
+pub fn players() -> Vec<Player> {
+    PLAYERS.lock().map(|p| p.clone()).unwrap_or_default()
+}
+
 static STATE: Mutex<Option<State>> = Mutex::new(None);
 static COVER: Mutex<Option<Arc<Vec<u8>>>> = Mutex::new(None);
 
@@ -86,6 +113,9 @@ enum Ask {
     /// Paused, moved forward…
     Time,
     Do(Command),
+    /// Every program, not only the one on the bar.
+    Look,
+    To(String, Command),
     Stop,
 }
 
@@ -127,6 +157,19 @@ impl Monitor {
                         }
                         continue;
                     }
+                    Ask::To(app, c) => {
+                        if let Some((_, s)) = sessions(&manager).into_iter().find(|s| s.0 == app) {
+                            let _ = order(&s, c);
+                        }
+                        // It takes a moment to say that it changed.
+                        std::thread::sleep(Duration::from_millis(250));
+                        look(&manager, target, message);
+                        continue;
+                    }
+                    Ask::Look => {
+                        look(&manager, target, message);
+                        continue;
+                    }
                     Ask::Song | Ask::Time => {}
                 }
                 let found = choose(&manager, only_spotify);
@@ -149,6 +192,15 @@ impl Monitor {
         Self { tx, only_spotify }
     }
 
+    /// Reads `players` again.
+    pub fn look(&self) {
+        let _ = self.tx.send(Ask::Look);
+    }
+
+    pub fn order_to(&self, app: &str, c: Command) {
+        let _ = self.tx.send(Ask::To(app.into(), c));
+    }
+
     pub fn order(&self, c: Command) {
         let _ = self.tx.send(Ask::Do(c));
     }
@@ -166,14 +218,38 @@ fn publish(s: &State) {
     }
 }
 
-/// The one that is playing, or else the last one used.
-fn choose(manager: &Manager, only_spotify: bool) -> Option<(String, Session)> {
+fn look(manager: &Manager, target: isize, message: u32) {
+    let read = |(app, s): (String, Session)| {
+        let p = s.TryGetMediaPropertiesAsync()?.join()?;
+        let (title, artist) = (p.Title()?.to_string(), p.Artist()?.to_string());
+        Result::Ok(Player { app, title, artist, playing: is_playing(&s) })
+    };
+    let mut next: Vec<Player> = Vec::new();
+    for p in sessions(manager).into_iter().filter_map(|s| read(s).ok()) {
+        if !next.iter().any(|n| n.app == p.app) {
+            next.push(p);
+        }
+    }
+    let changed = PLAYERS.lock().is_ok_and(|mut p| std::mem::replace(&mut *p, next.clone()) != next);
+    if changed {
+        let _ = unsafe { PostMessageW(Some(HWND(target as *mut _)), message, WPARAM(0), LPARAM(0)) };
+    }
+}
+
+/// The one in use first; it appears twice.
+fn sessions(manager: &Manager) -> Vec<(String, Session)> {
     let id = |s: &Session| s.SourceAppUserModelId().map(|i| i.to_string()).unwrap_or_default();
     let mut all: Vec<(String, Session)> = Vec::new();
     all.extend(manager.GetCurrentSession().ok().map(|s| (id(&s), s)));
     if let Ok(list) = manager.GetSessions() {
         all.extend(list.into_iter().map(|s| (id(&s), s)));
     }
+    all
+}
+
+/// The one that is playing, or else the last one used.
+fn choose(manager: &Manager, only_spotify: bool) -> Option<(String, Session)> {
+    let mut all = sessions(manager);
     all.retain(|(id, _)| !only_spotify || is_spotify(id));
     let at = all.iter().position(|(_, s)| is_playing(s)).unwrap_or(0);
     (at < all.len()).then(|| all.swap_remove(at))
@@ -272,6 +348,16 @@ mod tests {
         s.position = Duration::from_secs(190);
         assert_eq!(s.progress().unwrap(), (1.0, Duration::ZERO));
         assert_eq!(State::default().progress(), None);
+    }
+
+    #[test]
+    fn players_belong_to_their_program() {
+        let p = |app: &str| Player { app: app.into(), title: String::new(), artist: String::new(), playing: true };
+        assert!(p("Spotify.exe").is_from(None, r"C:\a\Spotify.exe"));
+        assert!(p("Brave").is_from(Some("Brave.VZYH4V"), r"C:\b\brave.exe"));
+        assert!(p("Claude_abc!Claude").is_from(Some("Claude_abc!Claude"), "x"));
+        assert!(!p("Spotify.exe").is_from(Some("Brave.VZYH4V"), r"C:\b\brave.exe"));
+        assert!(!p("").is_from(None, ""));
     }
 
     #[test]

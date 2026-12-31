@@ -24,6 +24,7 @@ pub struct Config {
     pub status: StatusArea,
     pub player: Player,
     pub panel: Panel,
+    pub previews: Previews,
     #[serde(skip_serializing_if = "Tray::is_empty")]
     pub tray: Tray,
     /// Apps that stay on the bar when they are closed.
@@ -93,7 +94,7 @@ impl Default for BarRule {
         Self {
             enabled: true,
             style: Style::Dock,
-            auto_hide: true,
+            auto_hide: false,
             stretch: true,
             height: 56.0,
             icon_size: 32.0,
@@ -467,10 +468,35 @@ impl Default for Menu {
     }
 }
 
+/// The windows of an app in small, when the mouse rests on it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Previews {
+    pub enabled: bool,
+    /// With the buttons of the music if the app is playing.
+    pub music: bool,
+}
+
+impl Default for Previews {
+    fn default() -> Self {
+        Self { enabled: true, music: true }
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Motion {
     pub speed: Speed,
+    /// How many times faster than normal, instead of `speed`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub custom: Option<f32>,
+}
+
+impl Motion {
+    /// Multiplies every animation's duration; 0 means no animation.
+    pub fn duration(&self) -> f32 {
+        self.custom.map_or(self.speed.duration(), |times| 1.0 / times)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -480,6 +506,7 @@ pub enum Speed {
     #[default]
     Normal,
     Fast,
+    VeryFast,
     Off,
 }
 
@@ -490,6 +517,7 @@ impl Speed {
             Self::Slow => 2.0,
             Self::Normal => 1.0,
             Self::Fast => 0.5,
+            Self::VeryFast => 0.25,
             Self::Off => 0.0,
         }
     }
@@ -517,6 +545,7 @@ impl Default for Config {
             status: StatusArea::default(),
             player: Player::default(),
             panel: Panel::default(),
+            previews: Previews::default(),
             tray: Tray::default(),
             monitor: Vec::new(),
         }
@@ -572,6 +601,11 @@ impl Config {
                 if gone {
                     launcher.remove(key);
                 }
+            }
+        }
+        if self.motion.custom.is_none() {
+            if let Some(motion) = doc.get_mut("motion").and_then(|m| m.as_table_like_mut()) {
+                motion.remove("custom");
             }
         }
         if self.pin.is_empty() {
@@ -641,6 +675,7 @@ impl Config {
             }
         }
         board::settle(&mut self.launcher.cards, None);
+        self.motion.custom = self.motion.custom.map(|t| t.clamp(0.25, 10.0));
         self.player.width = self.player.width.clamp(160.0, 420.0);
         self.clock.size = self.clock.size.clamp(9.0, 26.0);
     }
@@ -879,6 +914,18 @@ mod tests {
         let text = c.write_into(old).unwrap();
         assert!(!text.contains("widgets"), "{text}");
         assert_eq!(Config::parse(&text).unwrap(), c);
+    }
+
+    #[test]
+    fn speed_of_the_animations() {
+        let mut c = Config::parse("[motion]\nspeed = \"veryfast\"\n").unwrap();
+        assert_eq!(c.motion.duration(), 0.25);
+        c.motion.custom = Some(8.0);
+        let text = c.write_into("[motion]\nspeed = \"fast\" # mine\n").unwrap();
+        assert_eq!((Config::parse(&text).unwrap(), c.motion.duration()), (c.clone(), 0.125));
+        c.motion.custom = None;
+        assert_eq!(Config::parse(&c.write_into(&text).unwrap()).unwrap(), c);
+        assert_eq!(Config::parse("[motion]\ncustom = 0.0\n").unwrap().motion.duration(), 4.0);
     }
 
     #[test]

@@ -103,6 +103,11 @@ pub fn restore() -> bool {
         set_visible(h, true);
     }
     if let Some(j) = journal {
+        // After a crash nobody gave the space of the bar back. Explorer puts its own
+        // on top of this when its taskbar stops hiding.
+        if let Some(m) = crate::monitors::all().into_iter().find(|m| m.primary) {
+            crate::monitors::set_work_area(m.rect);
+        }
         set_state(j.taskbar_state);
         Journal::finish();
     }

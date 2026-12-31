@@ -2,6 +2,13 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.7.1
+
+- Resting the mouse on an app of the bar shows its windows in small: click one to go to it, or close it. If the app is playing music, its buttons are there too. It can be turned off under Behavior.
+- Fixed: on the main display, maximized windows went under the bar. They now end right above it.
+- The floating dock stretches from edge to edge under a maximized window, or keeps floating if you prefer. New installations no longer hide the bar.
+- Very fast animations, and a slider to choose exactly how fast, up to ten times the normal speed. In Onyx Studio, under Behavior.
+
 ## 0.7.0
 
 - The cards of the launcher are now a board: drag them around and stretch them in Onyx Studio, under Launcher.

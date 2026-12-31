@@ -21,6 +21,7 @@ pub mod signal;
 pub mod start_menu;
 pub mod system;
 pub mod taskbar;
+pub mod thumbs;
 pub mod tray;
 pub mod weather;
 

@@ -15,7 +15,7 @@ use shell_ui::{
     shape::{Shape, MORPH_MS},
     Align, Bitmap, Canvas, ContainerVisual, Font, Gfx, Layer, Rect, Rgba, Scene, SpriteVisual,
 };
-use win_hooks::{appbar::AppBar, apps::AppWindow, clock, media, monitors::Monitor};
+use win_hooks::{appbar::AppBar, apps::AppWindow, clock, media, monitors::{self, Monitor}};
 use windows::{
     core::Result,
     Win32::{
@@ -129,6 +129,10 @@ pub struct Bar {
     rule: BarRule,
     /// Reserves space, and tells us when an app goes full screen.
     appbar: Option<AppBar>,
+    /// That space had to be taken by hand, and in the same way it is given back.
+    taken: bool,
+    /// Times in a row that it was gone.
+    lost: u8,
     scene: Option<Scene>,
     panel: ContainerVisual,
     background: ContainerVisual,
@@ -190,6 +194,8 @@ impl Bar {
             hwnd,
             sensor,
             appbar: Some(AppBar::new(hwnd, callback)),
+            taken: false,
+            lost: 0,
             scene: Some(scene),
             panel,
             background,
@@ -313,6 +319,22 @@ impl Bar {
             _ => RECT { top: m.bottom - h, ..m },
         };
         win::set_rect(self.hwnd, self.rect);
+    }
+
+    /// Explorer does not reserve space on the display of its own taskbar while
+    /// that one hides. Maximised windows would go under the bar, so this makes
+    /// sure that they end above it.
+    pub fn keep_space(&mut self) {
+        if self.rule.auto_hide || self.appbar.is_none() {
+            return;
+        }
+        if monitors::work_bottom(self.monitor.handle).is_none_or(|b| b <= self.rect.top) {
+            self.lost = 0;
+        } else if self.lost < 5 {
+            self.lost += 1;
+            self.taken = true;
+            monitors::set_work_area(RECT { bottom: self.rect.top, ..self.monitor.rect });
+        }
     }
 
     fn build_shape(&mut self, s: &Shared) -> Result<()> {
@@ -1287,6 +1309,9 @@ impl Drop for Bar {
     fn drop(&mut self) {
         // Give the screen space back while the window still exists.
         self.appbar = None;
+        if self.taken {
+            monitors::set_work_area(self.monitor.rect);
+        }
         self.scene = None;
         for h in [Some(self.hwnd), self.sensor].into_iter().flatten() {
             let _ = unsafe { DestroyWindow(h) };

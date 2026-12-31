@@ -74,7 +74,7 @@ pub enum Command {
     Theme(&'static Preset),
 }
 
-const COMMANDS: [Command; 12] = [
+const COMMANDS: [Command; 13] = [
     Command::Shutdown,
     Command::Restart,
     Command::Sleep,
@@ -86,6 +86,7 @@ const COMMANDS: [Command; 12] = [
     Command::Speed(Speed::Slow),
     Command::Speed(Speed::Normal),
     Command::Speed(Speed::Fast),
+    Command::Speed(Speed::VeryFast),
     Command::Speed(Speed::Off),
 ];
 
@@ -103,6 +104,7 @@ impl Command {
             Self::Speed(Speed::Slow) => tr("Animaciones: lentas", "Animations: slow"),
             Self::Speed(Speed::Normal) => tr("Animaciones: normales", "Animations: normal"),
             Self::Speed(Speed::Fast) => tr("Animaciones: rápidas", "Animations: fast"),
+            Self::Speed(Speed::VeryFast) => tr("Animaciones: muy rápidas", "Animations: very fast"),
             Self::Song(_) | Self::Player | Self::Open(_) | Self::Theme(_) => "",
             Self::Speed(Speed::Off) => tr("Animaciones: ninguna", "Animations: off"),
         }

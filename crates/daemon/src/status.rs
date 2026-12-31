@@ -122,7 +122,8 @@ impl Status {
         if wanted != self.bluetooth.is_some() {
             self.bluetooth = wanted.then(|| bluetooth::Monitor::new(target, messages[0]));
         }
-        let music = c.player.enabled || (panel && c.panel.music) || c.launcher.cards.iter().any(|c| c.kind == Widget::Music);
+        let previews = c.previews.enabled && c.previews.music;
+        let music = previews || c.player.enabled || (panel && c.panel.music) || c.launcher.cards.iter().any(|c| c.kind == Widget::Music);
         let spotify = c.player.source == Source::Spotify;
         if !music {
             self.media = None;

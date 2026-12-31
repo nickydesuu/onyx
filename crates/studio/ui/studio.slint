@@ -753,13 +753,18 @@ export component Studio inherits Window {
                     }
                     if Cfg.enabled: Row {
                         title: Cfg.t("Ocultar automáticamente", "Hide automatically");
-                        hint: Cfg.t("Aparece al llevar el ratón al borde inferior. Protege las pantallas OLED.", "Appears when the mouse reaches the bottom edge. Protects OLED displays.");
+                        hint: Cfg.t("Aparece al llevar el ratón al borde inferior, por encima de las ventanas. Protege las pantallas OLED.", "Appears when the mouse reaches the bottom edge, over the windows. Protects OLED displays.");
                         Toggle { on <=> Cfg.auto-hide; toggled => { Cfg.edited(); } }
                     }
                     if Cfg.enabled && Cfg.floats && !Cfg.auto-hide: Row {
-                        title: Cfg.t("Estirar al maximizar", "Stretch under maximized windows");
-                        hint: Cfg.t("El dock pasa a ocupar todo el ancho mientras haya una ventana maximizada.", "The dock fills the whole width while a window is maximized.");
-                        Toggle { on <=> Cfg.stretch; toggled => { Cfg.edited(); } }
+                        title: Cfg.t("Al maximizar una ventana", "When a window is maximized");
+                        hint: Cfg.stretch ? Cfg.t("La barra se estira de punta a punta y la ventana acaba justo encima.", "The bar stretches from edge to edge and the window ends right above it.") : Cfg.t("La barra sigue flotando y la ventana acaba por encima de ella.", "The bar keeps floating and the window ends above it.");
+                        Segmented {
+                            cell: 124px;
+                            options: [Cfg.t("Punta a punta", "Edge to edge"), Cfg.t("Sigue flotando", "Keep floating")];
+                            current: Cfg.stretch ? 0 : 1;
+                            picked(i) => { Cfg.stretch = i == 0; Cfg.edited(); }
+                        }
                     }
                     if Cfg.enabled: Row {
                         title: Cfg.t("Ventanas de todos los monitores", "Windows from every display");
@@ -814,13 +819,40 @@ export component Studio inherits Window {
                         title: Cfg.t("Animaciones", "Animations");
                         hint: Cfg.t("Afecta al dock, al lanzador y a los paneles.", "Applies to the dock, launcher and cards.");
                         Segmented {
-                            options: [Cfg.t("Lentas", "Slow"), Cfg.t("Normales", "Normal"), Cfg.t("Rápidas", "Fast"), Cfg.t("Ninguna", "Off")];
+                            cell: 90px;
+                            options: [Cfg.t("Lentas", "Slow"), Cfg.t("Normales", "Normal"), Cfg.t("Rápidas", "Fast"), Cfg.t("Muy rápidas", "Very fast"), Cfg.t("Ninguna", "Off")];
                             current: Cfg.speed;
                             picked(i) => {
                                 Cfg.speed = i;
+                                Cfg.speed-percent = i == 0 ? 50 : i == 1 ? 100 : i == 2 ? 200 : i == 3 ? 400 : Cfg.speed-percent;
                                 Cfg.edited();
                             }
                         }
+                    }
+                    if Cfg.speed != 4: Row {
+                        title: Cfg.t("Velocidad a tu medida", "Your own speed");
+                        hint: Cfg.t("Mueve la barra: 100 % es lo normal y cuanto más, más rápido.", "Move the slider: 100 % is normal, and the more, the faster.");
+                        Slider {
+                            value <=> Cfg.speed-percent;
+                            minimum: 50;
+                            maximum: 1000;
+                            step: 10;
+                            suffix: " %";
+                            edited => {
+                                Cfg.speed = self.value == 50 ? 0 : self.value == 100 ? 1 : self.value == 200 ? 2 : self.value == 400 ? 3 : -1;
+                                Cfg.edited();
+                            }
+                        }
+                    }
+                    Row {
+                        title: Cfg.t("Vista previa de las ventanas", "Window previews");
+                        hint: Cfg.t("Al dejar el ratón encima de una app de la barra salen sus ventanas en pequeño.", "Resting the mouse on an app of the bar shows its windows in small.");
+                        Toggle { on <=> Cfg.previews; toggled => { Cfg.edited(); } }
+                    }
+                    if Cfg.previews: Row {
+                        title: Cfg.t("Botones de música en la vista previa", "Music buttons on the preview");
+                        hint: Cfg.t("Para pausar o cambiar de canción sin abrir la app.", "To pause or change the song without opening the app.");
+                        Toggle { on <=> Cfg.preview-music; toggled => { Cfg.edited(); } }
                     }
                     Row {
                         title: Cfg.t("Abrir el lanzador con la tecla Windows", "Open the launcher with the Windows key");
