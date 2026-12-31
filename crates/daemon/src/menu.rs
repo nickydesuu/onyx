@@ -50,21 +50,6 @@ pub enum Action {
     TaskManager,
     RestoreWindows,
     Power(Command),
-    // On a background program
-    TrayOpen(u64),
-    TrayShow(String, bool),
-    TrayOptions(u64),
-    EndProcess(u32),
-}
-
-/// A background program, as its menu needs it.
-pub struct TrayInfo {
-    pub id: u64,
-    pub name: String,
-    pub exe: String,
-    pub on_bar: bool,
-    /// `None` for parts of Windows, which must not be ended.
-    pub process: Option<u32>,
 }
 
 /// An app of the bar, as its menu needs it.
@@ -302,9 +287,9 @@ impl Menu {
         self.show(s, POINT { x, y: bar_top }, items, Some(bar_top))
     }
 
-    /// Menu of a background program, above the bar or at the pointer.
-    pub fn show_tray(&mut self, s: &Shared, at: POINT, bar_top: Option<i32>, icon: TrayInfo) -> Result<()> {
-        self.show(s, at, tray_entries(icon), bar_top)
+    /// Lock, sleep, shut down… above the bar.
+    pub fn show_power(&mut self, s: &Shared, x: i32, bar_top: i32) -> Result<()> {
+        self.show(s, POINT { x, y: bar_top }, power_entries(), Some(bar_top))
     }
 
     /// Opens at the pointer, or centred above `above`.
@@ -506,33 +491,18 @@ fn app_entries(app: AppInfo) -> Vec<Entry> {
     list
 }
 
-fn tray_entries(t: TrayInfo) -> Vec<Entry> {
-    let mut list = vec![Entry::new('\u{E8A7}', format!("{} · {}", tr("Abrir", "Open"), t.name), Action::TrayOpen(t.id))];
-    if !t.exe.is_empty() {
-        let show = Action::TrayShow(t.exe, !t.on_bar);
-        list.push(Entry::new('\u{E718}', tr("Siempre a la vista", "Always on the bar"), show).checked(t.on_bar));
-    }
-    list.push(Entry::line());
-    list.push(Entry::new('\u{E712}', tr("Opciones de la app", "Options of the app"), Action::TrayOptions(t.id)));
-    if let Some(pid) = t.process {
-        list.push(Entry::new('\u{E74D}', tr("Finalizar tarea", "End task"), Action::EndProcess(pid)));
-    }
-    list
+fn power_entries() -> Vec<Entry> {
+    [Command::Lock, Command::Sleep, Command::SignOut, Command::Restart, Command::Shutdown]
+        .map(|c| Entry::new(c.icon(), c.label(), Action::Power(c)))
+        .into()
 }
-
 fn bar_entries() -> Vec<Entry> {
     vec![
         Entry::new('\u{E713}', tr("Configurar la barra", "Customize the bar"), Action::Studio),
         Entry::new('\u{E9D9}', tr("Administrador de tareas", "Task Manager"), Action::TaskManager),
         Entry::line(),
         // Two steps away, so there is no need to ask.
-        Entry::sub(
-            '\u{E7E8}',
-            tr("Apagar o reiniciar", "Shut down or restart"),
-            [Command::Lock, Command::Sleep, Command::SignOut, Command::Restart, Command::Shutdown]
-                .map(|c| Entry::new(c.icon(), c.label(), Action::Power(c)))
-                .into(),
-        ),
+        Entry::sub('\u{E7E8}', tr("Apagar o reiniciar", "Shut down or restart"), power_entries()),
         Entry::new('\u{E7A7}', tr("Desactivar Onyx", "Turn off Onyx"), Action::RestoreWindows),
     ]
 }

@@ -16,6 +16,8 @@ pub struct Config {
     pub motion: Motion,
     pub menu: Menu,
     pub games: Games,
+    pub clock: Clock,
+    pub status: StatusArea,
     #[serde(skip_serializing_if = "Tray::is_empty")]
     pub tray: Tray,
     /// Apps that stay on the bar when they are closed.
@@ -64,6 +66,8 @@ pub struct BarRule {
     /// Bar thickness, in 96-dpi units.
     pub height: f32,
     pub icon_size: f32,
+    /// Between one app and the next.
+    pub spacing: f32,
     /// Show windows from every display instead of just this one.
     pub all_windows: bool,
     pub reveal_delay_ms: u32,
@@ -79,6 +83,7 @@ impl Default for BarRule {
             stretch: true,
             height: 56.0,
             icon_size: 32.0,
+            spacing: 16.0,
             all_windows: true,
             reveal_delay_ms: 60,
             hide_delay_ms: 450,
@@ -96,38 +101,158 @@ pub struct Theme {
     pub radius: f32,
     /// `#rrggbb`
     pub accent: String,
+    /// Color of the bars, menus and cards.
+    pub background: String,
+    /// Color of texts and symbols; "auto" picks white or black, whichever is
+    /// easier to read.
+    pub text: String,
+    /// Strength of the thin line around the bar, 0 to 1.
+    pub border: f32,
+    /// Font family; empty for the one of Windows 11.
+    pub font: String,
 }
 
 impl Default for Theme {
     fn default() -> Self {
-        Self { glass: true, tint: 0.62, radius: 18.0, accent: "#a78bfa".into() }
-    }
-}
-
-impl Theme {
-    pub fn accent_rgb(&self) -> (f32, f32, f32) {
-        let hex = self.accent.trim_start_matches('#');
-        match u32::from_str_radix(hex, 16) {
-            Ok(v) if hex.len() == 6 => (
-                (v >> 16 & 255) as f32 / 255.0,
-                (v >> 8 & 255) as f32 / 255.0,
-                (v & 255) as f32 / 255.0,
-            ),
-            _ => (0.655, 0.545, 0.98),
+        Self {
+            glass: true,
+            tint: 0.62,
+            radius: 18.0,
+            accent: "#a78bfa".into(),
+            background: "#000000".into(),
+            text: AUTO.into(),
+            border: 0.13,
+            font: String::new(),
         }
     }
 }
 
+pub const AUTO: &str = "auto";
+pub type Rgb = (f32, f32, f32);
+
+impl Theme {
+    pub fn accent_rgb(&self) -> Rgb {
+        rgb(&self.accent).unwrap_or((0.655, 0.545, 0.98))
+    }
+
+    pub fn background_rgb(&self) -> Rgb {
+        rgb(&self.background).unwrap_or((0.0, 0.0, 0.0))
+    }
+
+    pub fn text_rgb(&self) -> Rgb {
+        let (r, g, b) = self.background_rgb();
+        let light = 0.299 * r + 0.587 * g + 0.114 * b > 0.55;
+        rgb(&self.text).unwrap_or(if light { (0.08, 0.08, 0.09) } else { (1.0, 1.0, 1.0) })
+    }
+}
+
+fn rgb(text: &str) -> Option<Rgb> {
+    let hex = text.trim_start_matches('#');
+    let v = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6)?;
+    Some(((v >> 16 & 255) as f32 / 255.0, (v >> 8 & 255) as f32 / 255.0, (v & 255) as f32 / 255.0))
+}
+
+/// Drawing of the button that opens the launcher.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum StartIcon {
+    #[default]
+    Dots,
+    /// Four flat squares, like Windows 11.
+    Windows,
+    Grid,
+    Ring,
+    Home,
+    Search,
+    Onyx,
+    /// The picture in `Launcher::image`.
+    Image,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Clock {
+    pub time: bool,
+    pub seconds: bool,
+    /// 3:05 PM instead of 15:05.
+    pub hour12: bool,
+    /// Windows date pattern, such as "dd/MM/yyyy". Empty for no date.
+    pub date: String,
+    /// Date and time side by side.
+    pub one_line: bool,
+    /// Size of the time; the date follows it.
+    pub size: f32,
+    /// The time in the accent color.
+    pub accent: bool,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            time: true,
+            seconds: false,
+            hour12: false,
+            date: "ddd d MMM".into(),
+            one_line: false,
+            size: 13.5,
+            accent: false,
+        }
+    }
+}
+
+/// Optional buttons next to the clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Extra {
+    Notifications,
+    Screenshot,
+    Settings,
+    Tasks,
+    Power,
+    Battery,
+    Bluetooth,
+}
+
+impl Extra {
+    /// In the order they take on the bar.
+    pub const ALL: [Self; 7] = [
+        Self::Notifications,
+        Self::Screenshot,
+        Self::Settings,
+        Self::Tasks,
+        Self::Power,
+        Self::Battery,
+        Self::Bluetooth,
+    ];
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusArea {
+    pub network: bool,
+    pub volume: bool,
+    pub extra: Vec<Extra>,
+}
+
+impl Default for StatusArea {
+    fn default() -> Self {
+        Self { network: true, volume: true, extra: Vec::new() }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Launcher {
     /// Open the launcher with a lone Windows-key tap.
     pub win_key: bool,
+    pub icon: StartIcon,
+    /// Picture file for the button.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub image: String,
 }
 
 impl Default for Launcher {
     fn default() -> Self {
-        Self { win_key: true }
+        Self { win_key: true, icon: StartIcon::default(), image: String::new() }
     }
 }
 
@@ -250,6 +375,8 @@ impl Default for Config {
             motion: Motion::default(),
             menu: Menu::default(),
             games: Games::default(),
+            clock: Clock::default(),
+            status: StatusArea::default(),
             tray: Tray::default(),
             monitor: Vec::new(),
         }
@@ -298,6 +425,11 @@ impl Config {
         }
         if self.tray.is_empty() {
             doc.remove("tray");
+        }
+        if self.launcher.image.is_empty() {
+            if let Some(launcher) = doc.get_mut("launcher").and_then(|l| l.as_table_like_mut()) {
+                launcher.remove("image");
+            }
         }
         if self.pin.is_empty() {
             doc.remove("pin");
@@ -352,11 +484,14 @@ impl Config {
         for r in rules.chain([&mut self.primary, &mut self.secondary]) {
             r.height = r.height.clamp(28.0, 120.0);
             r.icon_size = r.icon_size.clamp(14.0, r.height - 10.0);
+            r.spacing = r.spacing.clamp(2.0, 60.0);
             r.hide_delay_ms = r.hide_delay_ms.clamp(50, 10_000);
             r.reveal_delay_ms = r.reveal_delay_ms.min(5_000);
         }
         self.theme.tint = self.theme.tint.clamp(0.0, 1.0);
         self.theme.radius = self.theme.radius.clamp(0.0, 60.0);
+        self.theme.border = self.theme.border.clamp(0.0, 1.0);
+        self.clock.size = self.clock.size.clamp(9.0, 26.0);
     }
 }
 
@@ -518,6 +653,30 @@ mod tests {
         let text = c.write_into("").unwrap();
         assert_eq!(Config::parse(&text).unwrap(), c);
         c.tray = Tray::default();
+        assert_eq!(Config::parse(&c.write_into(&text).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn looks_are_optional_and_survive_saving() {
+        // A file from before these settings existed.
+        let mut c = Config::parse("[theme]\ntint = 0.4\n[launcher]\nwin_key = false\n").unwrap();
+        assert_eq!((c.clock.clone(), c.status.clone()), (Clock::default(), StatusArea::default()));
+        assert_eq!((c.launcher.icon, c.primary.spacing), (StartIcon::Dots, 16.0));
+        assert_eq!((c.theme.background_rgb(), c.theme.text_rgb()), ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0)));
+
+        c.theme.background = "#f5f5f7".into();
+        assert!(c.theme.text_rgb().0 < 0.2, "dark text over a light bar");
+        c.theme.text = "#ff0000".into();
+        assert_eq!(c.theme.text_rgb(), (1.0, 0.0, 0.0));
+        c.launcher.icon = StartIcon::Image;
+        c.launcher.image = r"C:\a\b.png".into();
+        c.clock.date = "dd/MM/yyyy".into();
+        c.status.extra = Extra::ALL.to_vec();
+        let text = c.write_into("[launcher]\nwin_key = false # mine\n").unwrap();
+        assert!(text.contains("# mine"));
+        assert_eq!(Config::parse(&text).unwrap(), c);
+        c.launcher.image.clear();
+        c.status.extra.clear();
         assert_eq!(Config::parse(&c.write_into(&text).unwrap()).unwrap(), c);
     }
 

@@ -15,12 +15,17 @@ windows-core = "0.62"
 [dependencies.windows]
 version = "0.62"
 features = [
+  "Devices_Bluetooth",
+  "Devices_Enumeration",
+  "Devices_Radios",
   "Foundation",
+  "Foundation_Collections",
   "Networking",
   "Networking_Connectivity",
   "Win32_Devices_Display",
   "Win32_Foundation",
   "Win32_Security",
+  "Win32_Globalization",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
   "Win32_Media_Audio",

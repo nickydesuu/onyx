@@ -1,14 +1,21 @@
 //! The area next to the clock: other programs' icons, network and volume.
 
-use shell_core::config::Tray;
+use shell_core::config::{Extra, StatusArea, Tray};
 use shell_ui::{Align, Bitmap, Canvas, Font, Gfx, Rect};
 use std::collections::HashMap;
 use win_hooks::{
     audio::{Audio, Volume},
+    bluetooth,
     network::{self, Network},
     tray,
 };
-use windows::{core::Result, Win32::Foundation::HWND};
+use windows::{
+    core::Result,
+    Win32::{
+        Foundation::HWND,
+        System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS},
+    },
+};
 
 pub const CELL: f32 = 28.0;
 const ICON: f32 = 16.0;
@@ -21,12 +28,18 @@ pub enum Zone {
     More,
     Network,
     Volume,
+    Extra(Extra),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Battery {
+    percent: u8,
+    plugged: bool,
 }
 
 pub struct TrayView {
     pub id: u64,
     pub tip: String,
-    pub exe: String,
     /// On the bar instead of behind the arrow.
     pub promoted: bool,
     bitmap: Bitmap,
@@ -37,6 +50,9 @@ pub struct Status {
     pub volume: Option<Volume>,
     pub network: Network,
     pub network_monitor: network::Monitor,
+    /// Only while its icon is on the bar.
+    pub bluetooth: Option<bluetooth::Monitor>,
+    battery: Option<Battery>,
     pub tray: Vec<TrayView>,
     bitmaps: HashMap<u64, (u64, Bitmap)>,
 }
@@ -51,6 +67,8 @@ impl Status {
             audio,
             network: network::current(),
             network_monitor: network::Monitor::new(target, network_message),
+            bluetooth: None,
+            battery: None,
             tray: Vec::new(),
             bitmaps: HashMap::new(),
         }
@@ -70,8 +88,22 @@ impl Status {
         std::mem::replace(&mut self.network, now) != now
     }
 
-    pub fn poll_network(&self) {
+    /// What has no event of its own; called every minute.
+    pub fn poll(&mut self) {
         self.network_monitor.refresh();
+        if let Some(b) = &self.bluetooth {
+            b.refresh();
+        }
+        self.battery = battery();
+    }
+
+    /// Starts and stops what the chosen icons need.
+    pub fn configure(&mut self, area: &StatusArea, target: HWND, message: u32) {
+        let wanted = area.extra.contains(&Extra::Bluetooth);
+        if wanted != self.bluetooth.is_some() {
+            self.bluetooth = wanted.then(|| bluetooth::Monitor::new(target, message));
+        }
+        self.battery = battery();
     }
 
     pub fn update_tray(&mut self, gfx: &Gfx, choice: &Tray) {
@@ -88,19 +120,24 @@ impl Status {
             };
             self.bitmaps.insert(icon.id, (icon.revision, bitmap.clone()));
             let promoted = choice.on_bar(&icon.exe, icon.promoted);
-            self.tray.push(TrayView { id: icon.id, tip: icon.tip, exe: icon.exe, promoted, bitmap });
+            self.tray.push(TrayView { id: icon.id, tip: icon.tip, promoted, bitmap });
         }
     }
 
     /// What the bar shows, left to right.
-    pub fn zones(&self) -> Vec<Zone> {
+    pub fn zones(&self, area: &StatusArea) -> Vec<Zone> {
         let mut z = Vec::new();
         if self.tray.iter().any(|t| !t.promoted) {
             z.push(Zone::More);
         }
         z.extend(self.tray.iter().filter(|t| t.promoted).map(|t| Zone::Tray(t.id)));
-        z.push(Zone::Network);
-        if self.volume.is_some() {
+        let extra = Extra::ALL.into_iter().filter(|e| area.extra.contains(e));
+        // A desktop PC has no battery to show.
+        z.extend(extra.filter(|e| *e != Extra::Battery || self.battery.is_some()).map(Zone::Extra));
+        if area.network {
+            z.push(Zone::Network);
+        }
+        if area.volume && self.volume.is_some() {
             z.push(Zone::Volume);
         }
         z
@@ -109,6 +146,18 @@ impl Status {
     /// Icons that live in the card.
     pub fn overflow(&self) -> Vec<&TrayView> {
         self.tray.iter().filter(|t| !t.promoted).collect()
+    }
+
+    fn extra_glyph(&self, e: Extra) -> char {
+        match e {
+            Extra::Notifications => '\u{EA8F}',
+            Extra::Screenshot => '\u{F406}',
+            Extra::Settings => '\u{E713}',
+            Extra::Tasks => '\u{E9D9}',
+            Extra::Power => '\u{E7E8}',
+            Extra::Battery => battery_glyph(self.battery.unwrap_or(Battery { percent: 100, plugged: false })),
+            Extra::Bluetooth => BLUETOOTH,
+        }
     }
 
     pub fn paint(&self, c: &Canvas, zone: Zone, r: Rect) -> Result<()> {
@@ -130,8 +179,36 @@ impl Status {
                 }
             },
             Zone::Volume => glyph(c, volume_glyph(self.volume), r, 15.0, GLYPH),
+            Zone::Extra(Extra::Bluetooth) => {
+                let on = bluetooth::state().on == Some(true);
+                glyph(c, BLUETOOTH, r, 15.0, if on { GLYPH } else { (1.0, 1.0, 1.0, 0.4) })
+            }
+            Zone::Extra(e) => glyph(c, self.extra_glyph(e), r, 15.0, GLYPH),
         }
     }
+}
+
+pub const BLUETOOTH: char = '\u{E702}';
+
+fn battery() -> Option<Battery> {
+    let mut s = SYSTEM_POWER_STATUS::default();
+    unsafe { GetSystemPowerStatus(&mut s).ok()? };
+    // 128 means that there is none, 255 that it is not known.
+    (s.BatteryFlag & 128 == 0 && s.BatteryLifePercent <= 100)
+        .then_some(Battery { percent: s.BatteryLifePercent, plugged: s.ACLineStatus == 1 })
+}
+
+/// Eleven levels, from empty to full.
+fn battery_glyph(b: Battery) -> char {
+    let level = (b.percent as u32 + 5) / 10;
+    let code = match (b.plugged, level) {
+        (false, 10..) => 0xE83F,
+        (false, n) => 0xE850 + n,
+        (true, 10..) => 0xEA93,
+        (true, 9) => 0xE83E,
+        (true, n) => 0xE85A + n,
+    };
+    char::from_u32(code).unwrap_or('\u{E83F}')
 }
 
 pub fn paint_icon(c: &Canvas, t: &TrayView, r: Rect) {
@@ -161,4 +238,16 @@ pub fn volume_glyph(v: Option<Volume>) -> char {
 
 pub fn glyph(c: &Canvas, g: char, r: Rect, size: f32, color: (f32, f32, f32, f32)) -> Result<()> {
     c.symbol(g, r, Font { size, semibold: false, align: Align::Center }, color)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn battery_levels() {
+        let g = |percent, plugged| battery_glyph(Battery { percent, plugged }) as u32;
+        assert_eq!([0, 4, 50, 94, 95, 100].map(|p| g(p, false)), [0xE850, 0xE850, 0xE855, 0xE859, 0xE83F, 0xE83F]);
+        assert_eq!([0, 84, 90, 100].map(|p| g(p, true)), [0xE85A, 0xE862, 0xE83E, 0xEA93]);
+    }
 }

@@ -5,6 +5,8 @@ pub mod appbar;
 pub mod apps;
 pub mod audio;
 pub mod autostart;
+pub mod bluetooth;
+pub mod clock;
 pub mod desktop;
 pub mod games;
 pub mod http;

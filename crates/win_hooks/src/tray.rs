@@ -404,15 +404,32 @@ fn pixels(icon: u32) -> Option<Vec<u8>> {
 /// Reads the "show in taskbar" switch from Windows settings.
 fn is_promoted(hwnd: HWND, uid: u32) -> bool {
     let Some(exe) = exe_name(hwnd) else { return false };
+    let mut found = false;
+    each_setting(|name, id, on| {
+        if name != exe {
+            return true;
+        }
+        if id == Some(uid) {
+            found = on;
+            return false;
+        }
+        // Programs with changing ids: any promoted entry counts.
+        found |= on;
+        true
+    });
+    found
+}
+
+/// Goes through what Windows remembers of every icon: file name of its program
+/// in lower case, identifier, and whether it is promoted. Stops at `false`.
+fn each_setting(mut visit: impl FnMut(String, Option<u32>, bool) -> bool) {
     unsafe {
         let mut root = HKEY::default();
         if RegOpenKeyExW(HKEY_CURRENT_USER, w!("Control Panel\\NotifyIconSettings"), None, KEY_READ, &mut root)
             != ERROR_SUCCESS
         {
-            return false;
+            return;
         }
-        let mut found = false;
-        let mut same_exe = 0;
         for i in 0.. {
             let mut name = [0u16; 64];
             let mut len = name.len() as u32;
@@ -428,23 +445,50 @@ fn is_promoted(hwnd: HWND, uid: u32) -> bool {
             if read != ERROR_SUCCESS {
                 continue;
             }
-            // Paths may start with a folder GUID, so compare the file name.
+            // Paths may start with a folder GUID, so only the file name counts.
             let path = String::from_utf16_lossy(&path[..(size as usize / 2).saturating_sub(1)]).to_lowercase();
-            if path.rsplit('\\').next() != Some(exe.as_str()) {
-                continue;
-            }
-            let on = dword(root, key, w!("IsPromoted")) == Some(1);
-            if dword(root, key, w!("UID")) == Some(uid) {
-                found = on;
+            let exe = path.rsplit('\\').next().unwrap_or_default().to_string();
+            if !visit(exe, dword(root, key, w!("UID")), dword(root, key, w!("IsPromoted")) == Some(1)) {
                 break;
             }
-            // Programs with changing ids: any promoted entry counts.
-            same_exe += 1;
-            found = if same_exe == 1 { on } else { found || on };
         }
         let _ = RegCloseKey(root);
-        found
     }
+}
+/// Programs running now that have had an icon, with the choice made in Windows
+/// settings. File names in lower case.
+pub fn programs() -> Vec<(String, bool)> {
+    let running = running();
+    let mut out: Vec<(String, bool)> = Vec::new();
+    each_setting(|exe, _, on| {
+        // Explorer's own are drawn by us.
+        if exe != "explorer.exe" && running.contains(&exe) {
+            match out.iter_mut().find(|o| o.0 == exe) {
+                Some(o) => o.1 |= on,
+                None => out.push((exe, on)),
+            }
+        }
+        true
+    });
+    out.sort();
+    out
+}
+
+fn running() -> Vec<String> {
+    use windows::Win32::System::Diagnostics::ToolHelp::*;
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(snapshot) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else { return out };
+        let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };
+        let mut more = Process32FirstW(snapshot, &mut e).is_ok();
+        while more {
+            let len = e.szExeFile.iter().position(|c| *c == 0).unwrap_or(e.szExeFile.len());
+            out.push(String::from_utf16_lossy(&e.szExeFile[..len]).to_lowercase());
+            more = Process32NextW(snapshot, &mut e).is_ok();
+        }
+        let _ = CloseHandle(snapshot);
+    }
+    out
 }
 
 unsafe fn dword(root: HKEY, key: PCWSTR, name: PCWSTR) -> Option<u32> {
@@ -468,14 +512,6 @@ fn exe_name(hwnd: HWND) -> Option<String> {
         ok.ok()?;
         String::from_utf16_lossy(&buf[..len as usize]).to_lowercase().rsplit('\\').next().map(str::to_string)
     }
-}
-
-/// Process and program file behind an icon.
-pub fn owner(id: u64) -> Option<(u32, String)> {
-    let hwnd = ICONS.lock().ok()?.iter().find(|i| i.id == id)?.hwnd;
-    let mut pid = 0;
-    unsafe { GetWindowThreadProcessId(HWND(hwnd as *mut _), Some(&mut pid)) };
-    Some((pid, crate::apps::exe_path(pid)?))
 }
 
 /// The menu that a program opens for its own icon. Each one makes it its own

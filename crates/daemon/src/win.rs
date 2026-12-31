@@ -1,16 +1,13 @@
 //! Window creation helpers and small Win32 utilities.
 
-use shell_core::lang;
 pub use shell_core::lang::tr;
 use windows::{
-    core::{w, Result, HSTRING, PCWSTR},
+    core::{w, Result, PCWSTR},
     Win32::{
         Foundation::{COLORREF, HWND, POINT, RECT},
-        Globalization::{GetDateFormatEx, GetUserDefaultUILanguage, ENUM_DATE_FORMATS_FLAGS},
+        Globalization::GetUserDefaultUILanguage,
         Graphics::Gdi::{CreateRectRgn, GetStockObject, SetWindowRgn, BLACK_BRUSH, HBRUSH},
-        System::{
-            LibraryLoader::GetModuleHandleW, Power::SetSuspendState, SystemInformation::GetLocalTime,
-        },
+        System::{LibraryLoader::GetModuleHandleW, Power::SetSuspendState},
         UI::{
             Input::KeyboardAndMouse::{ReleaseCapture, SetCapture},
             WindowsAndMessaging::*,
@@ -83,22 +80,6 @@ pub fn cursor() -> POINT {
 
 pub fn inside(r: &RECT, p: POINT) -> bool {
     p.x >= r.left && p.x < r.right && p.y >= r.top && p.y < r.bottom
-}
-
-/// ("HH:MM", short date in the user's language, ms until the next minute)
-pub fn clock() -> (String, String, u32) {
-    unsafe {
-        let t = GetLocalTime();
-        let mut buf = [0u16; 64];
-        let locale = lang::locale().map(HSTRING::from);
-        let locale = locale.as_ref().map_or(PCWSTR::null(), |l| PCWSTR(l.as_ptr()));
-        let n = GetDateFormatEx(
-            locale, ENUM_DATE_FORMATS_FLAGS(0), Some(&t), w!("ddd d MMM"), Some(&mut buf), PCWSTR::null(),
-        );
-        let date = String::from_utf16_lossy(&buf[..(n - 1).max(0) as usize]);
-        let left = 60_000 - (t.wSecond as u32 * 1000 + t.wMilliseconds as u32).min(59_999);
-        (format!("{:02}:{:02}", t.wHour, t.wMinute), date, left + 20)
-    }
 }
 
 /// Whether Windows itself is in Spanish.

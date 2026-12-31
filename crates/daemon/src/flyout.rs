@@ -1,9 +1,9 @@
-//! Card that opens above the bar: volume with its mixer, network, or the extra
-//! tray icons.
+//! Card that opens above the bar: volume with its mixer, network, Bluetooth, or
+//! the extra tray icons.
 
 use crate::{
     app::Shared,
-    status::{glyph, paint_icon, volume_glyph, wifi_glyph},
+    status::{glyph, paint_icon, volume_glyph, wifi_glyph, BLUETOOTH},
     win,
     win::tr,
 };
@@ -11,6 +11,7 @@ use shell_ui::{place, push, shape::Shape, Align, Canvas, ContainerVisual, Font, 
 use win_hooks::{
     apps,
     audio::{AppVolume, Output, Volume},
+    bluetooth::State as BluetoothState,
     network::{Network, State as NetworkState},
 };
 use windows::{
@@ -48,6 +49,8 @@ const APPS_SHOWN: usize = 5;
 const NETS_TOP: f32 = 74.0;
 const NET_H: f32 = 36.0;
 const NETS_SHOWN: usize = 6;
+/// Switch of the Bluetooth card.
+const SWITCH: Rect = Rect::new(WIDTH - 60.0, 21.0, 42.0, 24.0);
 
 const CELL: f32 = 40.0;
 const CAPTION: f32 = 24.0;
@@ -60,6 +63,7 @@ const HOVER: Rgba = (1.0, 1.0, 1.0, 0.10);
 pub enum Card {
     Volume,
     Network,
+    Bluetooth,
     Tray,
 }
 
@@ -72,6 +76,8 @@ pub enum Hit {
     Connect(String),
     /// A new network: Windows asks for its password.
     WindowsNetworks,
+    Bluetooth(bool),
+    BluetoothSettings,
     /// Opens or closes the mixer.
     Mixer,
 }
@@ -108,6 +114,7 @@ pub struct Flyout {
     /// Outputs to choose from; `None` while that list is closed.
     outputs: Option<Vec<Output>>,
     network: NetworkState,
+    bluetooth: BluetoothState,
     /// First app, output or network on screen.
     scroll: usize,
     scale: f32,
@@ -138,6 +145,7 @@ impl Flyout {
             mixer: None,
             outputs: None,
             network: NetworkState::default(),
+            bluetooth: BluetoothState::default(),
             scroll: 0,
             scale: 1.0,
             size: (0.0, 0.0),
@@ -165,6 +173,16 @@ impl Flyout {
         apps::activate(self.hwnd);
         s.gfx.fade(&self.panel, 1.0, 90)?;
         s.gfx.spring_offset(&self.panel, 0.0, 0.0)
+    }
+
+    /// For tests: in place at once, and without the focus.
+    #[cfg(test)]
+    pub fn show_quietly(&mut self, s: &Shared, card: Card, x: i32, bottom: i32, m: RECT, scale: f32) -> Result<()> {
+        (self.open, self.scale, self.anchor) = (Some(card), scale, (x, bottom, m));
+        self.panel.SetOpacity(1.0)?;
+        win::show(self.hwnd, true);
+        win::set_topmost(self.hwnd, true);
+        self.paint(s)
     }
 
     pub fn hide(&mut self, s: &Shared) -> Result<()> {
@@ -198,6 +216,18 @@ impl Flyout {
         self.network = state;
     }
 
+    pub fn set_bluetooth(&mut self, state: BluetoothState) {
+        if self.open == Some(Card::Bluetooth) {
+            self.scroll = self.scroll.min(state.devices.len().saturating_sub(NETS_SHOWN));
+        }
+        self.bluetooth = state;
+    }
+
+    /// Rows under the title of the Bluetooth card; one of them can be a note.
+    fn devices_shown(&self) -> usize {
+        if self.bluetooth.on == Some(true) { self.bluetooth.devices.len().clamp(1, NETS_SHOWN) } else { 0 }
+    }
+
     fn apps_shown(&self) -> usize {
         // One row says that nothing is playing.
         self.mixer.as_ref().map_or(0, |m| m.len().clamp(1, APPS_SHOWN))
@@ -220,6 +250,8 @@ impl Flyout {
         let y = match self.open {
             Some(Card::Network) if self.network.wifi.is_some() => NETS_TOP + self.nets_shown() as f32 * NET_H + 6.0,
             Some(Card::Network) => 66.0,
+            Some(Card::Bluetooth) if self.devices_shown() > 0 => NETS_TOP + self.devices_shown() as f32 * NET_H + 6.0,
+            Some(Card::Bluetooth) => 66.0,
             _ if self.outputs.is_some() => OUTS_TOP + self.outs_shown() as f32 * OUT_H + 6.0,
             _ if self.mixer.is_some() => APPS_TOP + self.apps_shown() as f32 * APP_H + 4.0,
             _ => MIXER_LINK.y + LINK_H + 2.0,
@@ -289,6 +321,7 @@ impl Flyout {
         s.gfx.draw(layer, |c| match card {
             Card::Volume => self.paint_volume(s, c),
             Card::Network => self.paint_network(c),
+            Card::Bluetooth => self.paint_bluetooth(s, c),
             Card::Tray => self.paint_tray(s, c),
         })
     }
@@ -446,6 +479,43 @@ impl Flyout {
         self.link(c, self.settings_link(), tr("Ajustes de red", "Network settings"), None)
     }
 
+    fn paint_bluetooth(&self, s: &Shared, c: &Canvas) -> Result<()> {
+        let b = &self.bluetooth;
+        glyph(c, BLUETOOTH, Rect::new(16.0, 16.0, 34.0, 34.0), 21.0, if b.on == Some(true) { TEXT } else { DIM })?;
+        let big = Font { size: 14.0, semibold: true, align: Align::Left };
+        c.text("Bluetooth", Rect::new(60.0, 14.0, WIDTH - 130.0, 20.0), big, TEXT)?;
+        let line = match b.on {
+            None => tr("Este PC no tiene Bluetooth", "This PC has no Bluetooth"),
+            Some(true) => tr("Activado", "On"),
+            Some(false) => tr("Desactivado", "Off"),
+        };
+        c.text(line, Rect::new(60.0, 34.0, WIDTH - 130.0, 18.0), font(11.5, Align::Left), DIM)?;
+        if let Some(on) = b.on {
+            c.fill(SWITCH, SWITCH.h / 2.0, if on { s.accent() } else { (1.0, 1.0, 1.0, 0.22) })?;
+            let knob = SWITCH.h - 6.0;
+            let x = if on { SWITCH.x + SWITCH.w - knob - 3.0 } else { SWITCH.x + 3.0 };
+            c.fill(Rect::new(x, SWITCH.y + 3.0, knob, knob), knob / 2.0, (0.99, 0.99, 0.99, 1.0))?;
+        }
+        if b.on == Some(true) {
+            c.fill(Rect::new(18.0, 64.0, WIDTH - 36.0, 1.0), 0.0, HOVER)?;
+            if b.devices.is_empty() {
+                let r = Rect::new(20.0, NETS_TOP, WIDTH - 40.0, NET_H);
+                c.text(tr("Ningún dispositivo vinculado", "No paired devices"), r, font(12.5, Align::Left), DIM)?;
+            }
+            for (i, d) in b.devices.iter().enumerate().skip(self.scroll).take(NETS_SHOWN) {
+                let r = self.net_rect(i);
+                let color = if d.connected { TEXT } else { DIM };
+                glyph(c, BLUETOOTH, Rect::new(r.x + 6.0, r.y, 24.0, r.h), 14.0, color)?;
+                c.text(&d.name, Rect::new(r.x + 40.0, r.y, r.w - 124.0, r.h), font(13.0, Align::Left), color)?;
+                let note = if d.connected { tr("Conectado", "Connected") } else { "" };
+                c.text(note, Rect::new(r.x + r.w - 84.0, r.y, 72.0, r.h), font(11.0, Align::Right), DIM)?;
+            }
+            self.scrollbar(c, b.devices.len(), NETS_SHOWN, NETS_TOP, NET_H)?;
+        }
+        let link = tr("Añadir o quitar dispositivos", "Add or remove devices");
+        self.link(c, self.settings_link(), link, None)
+    }
+
     fn net_rect(&self, i: usize) -> Rect {
         Rect::new(12.0, NETS_TOP + (i - self.scroll) as f32 * NET_H, WIDTH - 24.0, NET_H)
     }
@@ -582,6 +652,9 @@ impl Flyout {
                 let _ = self.paint(s);
                 None
             }
+            Card::Bluetooth if on(self.settings_link()) => Some(Hit::BluetoothSettings),
+            Card::Bluetooth if on(SWITCH) => self.bluetooth.on.map(|on| Hit::Bluetooth(!on)),
+            Card::Bluetooth => None,
             Card::Network if on(self.settings_link()) => Some(Hit::NetworkSettings),
             Card::Network => {
                 let list = self.network.wifi.as_ref()?;
@@ -624,6 +697,7 @@ impl Flyout {
                 }
             }
             Some(Card::Network) => (self.network.wifi.as_ref().map_or(0, Vec::len), NETS_SHOWN),
+            Some(Card::Bluetooth) => (self.bluetooth.devices.len(), NETS_SHOWN),
             _ => return Wheel::Nothing,
         };
         let most = total.saturating_sub(shown);

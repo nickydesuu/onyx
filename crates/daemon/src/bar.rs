@@ -9,9 +9,13 @@ use crate::{
     status::{self, Zone},
     win,
 };
-use shell_core::config::{BarRule, Pin, Style};
-use shell_ui::{place, push, shape::{Shape, MORPH_MS}, Align, ContainerVisual, Font, Layer, Rect, Scene};
-use win_hooks::{appbar::AppBar, apps::AppWindow, monitors::Monitor};
+use shell_core::config::{BarRule, Clock, Pin, StartIcon, Style};
+use shell_ui::{
+    place, push,
+    shape::{Shape, MORPH_MS},
+    Align, Canvas, ContainerVisual, Font, Gfx, Layer, Rect, Scene,
+};
+use win_hooks::{appbar::AppBar, apps::AppWindow, clock, monitors::Monitor};
 use windows::{
     core::Result,
     Win32::{
@@ -29,8 +33,8 @@ pub const TIMER_SHAPED: usize = 4;
 const CLOCK_GAP: f32 = 8.0;
 /// Space between the clock and the end of the bar, besides `PAD`.
 const CLOCK_END: f32 = 4.0;
-const TIME: Font = Font { size: 13.5, semibold: true, align: Align::Right };
-const DATE: Font = Font { size: 11.0, semibold: false, align: Align::Right };
+/// Between the date and the time when they share a line.
+const CLOCK_MIDDLE: f32 = 9.0;
 const GAP: f32 = 8.0;
 const PAD: f32 = 8.0;
 /// Between the apps and the status area of a dock.
@@ -133,15 +137,10 @@ impl Bar {
         let scene = s.gfx.scene(hwnd)?;
         let (panel, background) = (s.gfx.container()?, s.gfx.container()?);
         let (apps, icons, status) = (s.gfx.container()?, s.gfx.container()?, s.gfx.container()?);
-        let cell = Self::cell(&rule);
-        let pill = |w: f32, h: f32, radius: f32, alpha: f32| -> Result<Layer> {
-            let l = s.gfx.layer(w, h, monitor.scale)?;
-            s.gfx.draw(&l, |c| c.fill(Rect::new(1.0, 0.0, w - 2.0, h), radius, (1.0, 1.0, 1.0, alpha)))?;
-            l.visual.SetOpacity(0.0)?;
-            Ok(l)
-        };
-        let hover_pill = pill(cell, rule.height - 10.0, 11.0, 0.10)?;
-        let status_pill = pill(status::CELL, rule.height - 14.0, 9.0, 0.12)?;
+        let hover_pill = s.gfx.layer(Self::pill_w(&rule), rule.height - 10.0, monitor.scale)?;
+        let status_pill = s.gfx.layer(status::CELL, rule.height - 14.0, monitor.scale)?;
+        hover_pill.visual.SetOpacity(0.0)?;
+        status_pill.visual.SetOpacity(0.0)?;
         push(&scene.root, &panel)?;
         push(&panel, &background)?;
         push(&panel, &apps)?;
@@ -169,7 +168,7 @@ impl Bar {
             status,
             status_pill,
             status_layer: None,
-            zones: s.status.zones(),
+            zones: s.status.zones(&s.config.status),
             pinned: false,
             preview: false,
             items: Vec::new(),
@@ -188,6 +187,7 @@ impl Bar {
             monitor,
         };
         bar.items.push(bar.item(s, String::new())?);
+        bar.paint_pills(s)?;
         bar.draw_launcher_button(s)?;
         bar.claim_space();
         bar.build_shape(s)?;
@@ -212,8 +212,11 @@ impl Bar {
         self.rule.stretch = on;
     }
 
-    /// The theme or the language changed.
+    /// The looks or the language changed.
     pub fn repaint(&mut self, s: &Shared) -> Result<()> {
+        self.zones = s.status.zones(&s.config.status);
+        self.clear_hover(s)?;
+        self.paint_pills(s)?;
         self.draw_launcher_button(s)?;
         self.build_shape(s)?;
         self.layout(s, false)
@@ -224,8 +227,20 @@ impl Bar {
         if on && self.sensor.is_some() { self.reveal(s) } else { Ok(()) }
     }
 
+    fn paint_pills(&self, s: &Shared) -> Result<()> {
+        let (w, h) = (Self::pill_w(&self.rule), self.rule.height);
+        s.gfx.draw(&self.hover_pill, |c| c.fill(Rect::new(1.0, 0.0, w - 2.0, h - 10.0), 11.0, (1.0, 1.0, 1.0, 0.10)))?;
+        let w = status::CELL;
+        s.gfx.draw(&self.status_pill, |c| c.fill(Rect::new(1.0, 0.0, w - 2.0, h - 14.0), 9.0, (1.0, 1.0, 1.0, 0.12)))
+    }
+
     fn cell(rule: &BarRule) -> f32 {
-        rule.icon_size + 16.0
+        rule.icon_size + rule.spacing
+    }
+
+    /// Highlight behind an app, which does not grow with a wide spacing.
+    fn pill_w(rule: &BarRule) -> f32 {
+        rule.icon_size + rule.spacing.min(16.0)
     }
 
     fn margin(&self) -> f32 {
@@ -263,7 +278,7 @@ impl Bar {
         let theme = &s.config.theme;
         let tint = (0.0, 0.0, 0.0, if theme.glass { theme.tint } else { 1.0 });
         let shape =
-            s.gfx.shape(self.strip_w() * k, self.strip_h() * k, tint, theme.glass, (1.0, 1.0, 1.0, 0.13), 1.0)?;
+            s.gfx.shape(self.strip_w() * k, self.strip_h() * k, tint, theme.glass, (1.0, 1.0, 1.0, theme.border), 1.0)?;
         self.background.Children()?.RemoveAll()?;
         push(&self.background, &shape.visual)?;
         self.shape = Some(shape);
@@ -282,20 +297,19 @@ impl Bar {
 
     fn draw_launcher_button(&mut self, s: &Shared) -> Result<()> {
         let n = self.rule.icon_size;
-        let accent = s.accent();
-        s.gfx.draw(&self.items[0].icon, |c| {
-            let (dot, gap) = (n * 0.27, n * 0.13);
-            let start = (n - dot * 2.0 - gap) / 2.0;
-            for (i, (x, y)) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
-                let r = Rect::new(start + x * (dot + gap), start + y * (dot + gap), dot, dot);
-                c.fill(r, dot * 0.34, if i == 3 { accent } else { (1.0, 1.0, 1.0, 0.92) })?;
+        let picture = s.start_picture();
+        s.gfx.draw(&self.items[0].icon, |c| match &picture {
+            Some(Some(bmp)) => {
+                c.image(bmp, Rect::new(0.0, 0.0, n, n));
+                Ok(())
             }
-            Ok(())
+            // Still loading.
+            Some(None) => Ok(()),
+            None => paint_start(c, s.config.launcher.icon, n, s.accent()),
         })?;
-        self.items[0].drawn = true;
+        self.items[0].drawn = !matches!(picture, Some(None));
         Ok(())
     }
-
     /// Updates buttons to match the pinned apps and the open windows, keeping
     /// their order stable.
     pub fn update(&mut self, s: &Shared, windows: &[AppWindow], active: HWND) -> Result<()> {
@@ -382,7 +396,7 @@ impl Bar {
 
     /// Volume, network or tray icons changed.
     pub fn update_status(&mut self, s: &Shared) -> Result<()> {
-        let zones = s.status.zones();
+        let zones = s.status.zones(&s.config.status);
         if zones == self.zones {
             return self.paint_status(s);
         }
@@ -394,6 +408,9 @@ impl Bar {
 
     /// Paints icons that have finished loading since the last call.
     pub fn draw_icons(&mut self, s: &Shared) -> Result<()> {
+        if self.items.first().is_some_and(|i| !i.drawn) {
+            self.draw_launcher_button(s)?;
+        }
         let n = self.rule.icon_size;
         for item in self.items.iter_mut().filter(|i| !i.drawn) {
             if let Some(state) = s.icons.get(&item.key) {
@@ -410,9 +427,15 @@ impl Bar {
         Ok(())
     }
 
-    /// A new minute. The date is wider on some days than on others.
-    pub fn tick(&mut self, s: &Shared) -> Result<()> {
-        if clock_width(s) == self.clock_w { self.paint_status(s) } else { self.layout(s, true) }
+    /// A new minute, or a new second. The date is wider on some days than on
+    /// others.
+    pub fn tick(&mut self, s: &Shared, minute: bool) -> Result<()> {
+        // Nobody sees the seconds of a hidden bar.
+        if !minute && (!self.shown || (self.fullscreen && !self.peek)) {
+            return Ok(());
+        }
+        let clock = ClockFace::new(&s.config.clock, self.rule.height);
+        if clock.width(&s.gfx) == self.clock_w { self.paint_status(s) } else { self.layout(s, true) }
     }
 
     fn apps_w(&self) -> f32 {
@@ -453,7 +476,7 @@ impl Bar {
     /// Places everything, with one shared motion if `animate`.
     fn layout(&mut self, s: &Shared, animate: bool) -> Result<()> {
         let k = self.monitor.scale;
-        self.clock_w = clock_width(s);
+        self.clock_w = ClockFace::new(&s.config.clock, self.rule.height).width(&s.gfx);
         let to = self.target_form(s);
         let from = std::mem::replace(&mut self.form, to);
         if from != to {
@@ -498,7 +521,7 @@ impl Bar {
 
     /// Relative to the group of apps.
     fn icon_pos(&self, i: usize) -> (f32, f32) {
-        (i as f32 * Self::cell(&self.rule) + 8.0, (self.rule.height - self.rule.icon_size) / 2.0 - 1.5)
+        (i as f32 * Self::cell(&self.rule) + self.rule.spacing / 2.0, (self.rule.height - self.rule.icon_size) / 2.0 - 1.5)
     }
 
     /// Marks under the apps that are open.
@@ -547,11 +570,9 @@ impl Bar {
             for (i, zone) in self.zones.iter().enumerate() {
                 s.status.paint(c, *zone, Rect::new(i as f32 * status::CELL, 0.0, status::CELL, h))?;
             }
-            let (time, date, _) = win::clock();
-            let (x, wide) = (self.zones_w(), self.clock_w - CLOCK_END);
-            let top = h / 2.0 - 17.0;
-            c.text(&time, Rect::new(x, top, wide, 18.0), TIME, (1.0, 1.0, 1.0, 0.95))?;
-            c.text(&date, Rect::new(x, top + 17.0, wide, 15.0), DATE, (1.0, 1.0, 1.0, 0.58))
+            let color = if s.config.clock.accent { s.accent() } else { (1.0, 1.0, 1.0, 0.95) };
+            let clock = ClockFace::new(&s.config.clock, h);
+            clock.paint(&s.gfx, c, Rect::new(self.zones_w(), 0.0, self.clock_w - CLOCK_END, h), color)
         })
     }
 
@@ -596,7 +617,7 @@ impl Bar {
         let to = (left / cell).round() as usize;
         let (from, moved) = (d.from, std::mem::replace(&mut d.to, to) != to);
         let y = self.icon_pos(0).1;
-        place(&self.items[from].icon.visual, (left + 8.0) * k, y * k)?;
+        place(&self.items[from].icon.visual, (left + self.rule.spacing / 2.0) * k, y * k)?;
         if moved {
             for (i, item) in self.items.iter().enumerate().filter(|(i, _)| *i != from) {
                 let (x, y) = self.icon_pos(slot(i, from, to));
@@ -654,7 +675,8 @@ impl Bar {
             Some(Target::Item(i)) => {
                 s.gfx.spring_scale(&self.items[i].icon.visual, 1.14)?;
                 let sliding = matches!(before, Some(Target::Item(_)));
-                self.slide(s, &self.hover_pill, i as f32 * Self::cell(&self.rule), 5.0, sliding)?;
+                let inside = (Self::cell(&self.rule) - Self::pill_w(&self.rule)) / 2.0;
+                self.slide(s, &self.hover_pill, i as f32 * Self::cell(&self.rule) + inside, 5.0, sliding)?;
             }
             _ => s.gfx.fade(&self.hover_pill.visual, 0.0, 140)?,
         }
@@ -789,6 +811,9 @@ impl Bar {
             return Ok(());
         }
         self.shown = true;
+        if s.config.clock.seconds {
+            self.paint_status(s)?;
+        }
         self.stop_timer(TIMER_HIDDEN);
         win::show(self.hwnd, true);
         win::set_topmost(self.hwnd, true);
@@ -881,13 +906,83 @@ fn slot(i: usize, from: usize, to: usize) -> usize {
     }
 }
 
-/// Uses a fixed time, so the bar does not change size every minute.
-fn clock_width(s: &Shared) -> f32 {
-    let (_, date, _) = win::clock();
-    let text = s.gfx.text_width("00:00", TIME).max(s.gfx.text_width(&date, DATE));
-    text.ceil() + 1.0 + CLOCK_GAP + CLOCK_END
+/// How the time and the date share the end of the bar.
+struct ClockFace {
+    time: String,
+    date: String,
+    widest: &'static str,
+    /// Against the usual size.
+    k: f32,
+    two_lines: bool,
 }
 
+impl ClockFace {
+    fn new(c: &Clock, bar_h: f32) -> Self {
+        let (time, date) = clock::read(c);
+        let two_lines = c.time && !date.is_empty() && !c.one_line;
+        // Two lines take 34 units at the usual size, and must fit.
+        let most = if two_lines { (bar_h - 4.0) / 34.0 } else { (bar_h - 4.0) / 18.0 };
+        Self { time, date, widest: clock::widest(c), k: (c.size / 13.5).min(most), two_lines }
+    }
+
+    fn fonts(&self) -> (Font, Font) {
+        let font = |size: f32, semibold| Font { size: size * self.k, semibold, align: Align::Right };
+        // Sharing the line, or alone, the date is as big as the time.
+        (font(13.5, true), font(if self.two_lines { 11.0 } else { 13.0 }, false))
+    }
+
+    fn width(&self, gfx: &Gfx) -> f32 {
+        let (time, date) = self.fonts();
+        // A fixed time, so that the bar does not change size every minute.
+        let (t, d) = (gfx.text_width(self.widest, time), gfx.text_width(&self.date, date));
+        let text = match (t > 0.0, d > 0.0) {
+            (false, false) => return CLOCK_END,
+            (true, true) if !self.two_lines => t + d + CLOCK_MIDDLE,
+            _ => t.max(d),
+        };
+        text.ceil() + 1.0 + CLOCK_GAP + CLOCK_END
+    }
+
+    fn paint(&self, gfx: &Gfx, c: &Canvas, r: Rect, color: shell_ui::Rgba) -> Result<()> {
+        const DIM: shell_ui::Rgba = (1.0, 1.0, 1.0, 0.58);
+        let (time, date) = self.fonts();
+        if self.two_lines {
+            let top = r.h / 2.0 - 17.0 * self.k;
+            c.text(&self.time, Rect::new(r.x, top, r.w, 18.0 * self.k), time, color)?;
+            return c.text(&self.date, Rect::new(r.x, top + 17.0 * self.k, r.w, 15.0 * self.k), date, DIM);
+        }
+        c.text(&self.time, r, time, color)?;
+        let taken = if self.time.is_empty() { 0.0 } else { gfx.text_width(self.widest, time) + CLOCK_MIDDLE };
+        c.text(&self.date, Rect::new(r.x, r.y, r.w - taken, r.h), date, DIM)
+    }
+}
+
+/// Button that opens the launcher, in a square of side `n`.
+fn paint_start(c: &Canvas, icon: StartIcon, n: f32, accent: shell_ui::Rgba) -> Result<()> {
+    const INK: shell_ui::Rgba = (1.0, 1.0, 1.0, 0.92);
+    let tiles = |per_side: usize, tile: f32, gap: f32, round: f32, last: shell_ui::Rgba| {
+        let start = (n - tile * per_side as f32 - gap * (per_side - 1) as f32) / 2.0;
+        for i in 0..per_side * per_side {
+            let at = |p: usize| start + p as f32 * (tile + gap);
+            let color = if i + 1 == per_side * per_side { last } else { INK };
+            c.fill(Rect::new(at(i % per_side), at(i / per_side), tile, tile), tile * round, color)?;
+        }
+        Ok(())
+    };
+    let symbol = |g: char| status::glyph(c, g, Rect::new(0.0, 0.0, n, n), n * 0.66, INK);
+    match icon {
+        StartIcon::Windows => tiles(2, n * 0.35, n * 0.05, 0.08, INK),
+        StartIcon::Grid => tiles(3, n * 0.18, n * 0.1, 0.5, accent),
+        StartIcon::Ring => {
+            c.ring(Rect::new(n * 0.14, n * 0.14, n * 0.72, n * 0.72), n * 0.11, INK)?;
+            c.fill(Rect::new(n * 0.39, n * 0.39, n * 0.22, n * 0.22), n * 0.11, accent)
+        }
+        StartIcon::Home => symbol('\u{E80F}'),
+        StartIcon::Search => symbol('\u{E721}'),
+        // Without its picture, the usual one.
+        StartIcon::Dots | StartIcon::Onyx | StartIcon::Image => tiles(2, n * 0.27, n * 0.13, 0.34, accent),
+    }
+}
 impl Drop for Bar {
     fn drop(&mut self) {
         // Give the screen space back while the window still exists.

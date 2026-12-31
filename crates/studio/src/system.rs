@@ -7,10 +7,11 @@ use win_hooks::{
     start_menu,
 };
 use windows::{
-    core::{w, HSTRING},
+    core::{w, HSTRING, PCWSTR},
     Win32::{
         Foundation::CloseHandle,
         Globalization::GetUserDefaultUILanguage,
+        Graphics::DirectWrite::{DWriteCreateFactory, IDWriteFactory, DWRITE_FACTORY_TYPE_SHARED},
         System::{
             Com::{
                 CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
@@ -77,13 +78,22 @@ pub fn prepare_autostart(settings: &std::path::Path) {
 pub fn set_in_start_menu(on: bool) -> bool {
     if on { std::env::current_exe().is_ok_and(|exe| start_menu::add(&exe)) } else { start_menu::remove() }
 }
+
 /// Asks for an .exe with the usual Windows dialog.
 pub fn choose_program(title: &str) -> Option<String> {
+    choose(title, w!("Programs"), w!("*.exe"))
+}
+
+pub fn choose_picture(title: &str) -> Option<String> {
+    choose(title, w!("PNG, JPG, ICO"), w!("*.png;*.jpg;*.jpeg;*.ico;*.bmp"))
+}
+
+fn choose(title: &str, kind: PCWSTR, pattern: PCWSTR) -> Option<String> {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let dialog: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
         dialog.SetTitle(&HSTRING::from(title)).ok()?;
-        dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Programs"), pszSpec: w!("*.exe") }]).ok()?;
+        dialog.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: kind, pszSpec: pattern }]).ok()?;
         // Fails if the dialog is cancelled.
         dialog.Show(None).ok()?;
         let path = dialog.GetResult().ok()?.GetDisplayName(SIGDN_FILESYSPATH).ok()?;
@@ -93,6 +103,33 @@ pub fn choose_program(title: &str) -> Option<String> {
     }
 }
 
+/// Installed font families with letters, by name.
+pub fn fonts() -> Vec<String> {
+    let read = || unsafe {
+        let factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
+        let mut all = None;
+        factory.GetSystemFontCollection(&mut all, false)?;
+        let Some(all) = all else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        for i in 0..all.GetFontFamilyCount() {
+            let family = all.GetFontFamily(i)?;
+            if family.GetFont(0).is_ok_and(|f| f.IsSymbolFont().as_bool()) {
+                continue;
+            }
+            let names = family.GetFamilyNames()?;
+            let (mut at, mut found) = (0, false.into());
+            names.FindLocaleName(w!("en-us"), &mut at, &mut found)?;
+            let mut text = [0u16; 128];
+            if names.GetString(if found.as_bool() { at } else { 0 }, &mut text).is_ok() {
+                let len = text.iter().position(|c| *c == 0).unwrap_or(text.len());
+                out.push(String::from_utf16_lossy(&text[..len]));
+            }
+        }
+        out.sort_by_key(|n| n.to_lowercase());
+        windows::core::Result::Ok(out)
+    };
+    read().unwrap_or_default()
+}
 /// Private memory of the daemon and its guard, in megabytes.
 pub fn daemon_memory() -> Option<f64> {
     let mut total = 0usize;
@@ -117,4 +154,13 @@ pub fn daemon_memory() -> Option<f64> {
         let _ = CloseHandle(snapshot);
     }
     (total > 0).then_some(total as f64 / 1_048_576.0)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn fonts_of_this_pc() {
+        let all = super::fonts();
+        assert!(all.iter().any(|f| f == "Segoe UI") && !all.iter().any(|f| f == "Webdings"), "{all:?}");
+    }
 }

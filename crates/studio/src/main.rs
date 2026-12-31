@@ -7,11 +7,11 @@ mod system;
 mod update;
 
 use shell_core::{
-    config::{BarRule, Config, GameMode, Speed, Style, Theme},
+    config::{BarRule, Clock, Config, Extra, GameMode, Speed, StartIcon, StatusArea, Style, Theme, AUTO},
     files,
     lang::{self, tr, Language},
 };
-use slint::{Color, ComponentHandle, ModelRc, Timer, TimerMode, VecModel};
+use slint::{Color, ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use std::{
     cell::RefCell,
     path::PathBuf,
@@ -23,14 +23,30 @@ use std::{
     time::Duration,
 };
 use win_hooks::{
-    monitors,
+    clock, monitors,
     signal::{daemon_running, paused, request_reload, Presence},
+    tray,
 };
 
 slint::include_modules!();
 
 const LANGUAGES: [Language; 3] = [Language::Auto, Language::Es, Language::En];
 const SPEEDS: [Speed; 4] = [Speed::Slow, Speed::Normal, Speed::Fast, Speed::Off];
+
+/// In the order of the drawings in widgets.slint.
+const START_ICONS: [StartIcon; 8] = [
+    StartIcon::Dots,
+    StartIcon::Windows,
+    StartIcon::Grid,
+    StartIcon::Ring,
+    StartIcon::Home,
+    StartIcon::Search,
+    StartIcon::Onyx,
+    StartIcon::Image,
+];
+/// The first is the usual one; the last, no date.
+const DATES: [&str; 8] =
+    ["ddd d MMM", "dddd d", "dddd, d MMMM", "d MMM yyyy", "dd/MM/yyyy", "MM/dd/yyyy", "yyyy-MM-dd", ""];
 
 const UPDATES_PAGE: i32 = 5;
 // Values of `update-state` in widgets.slint
@@ -77,6 +93,8 @@ struct State {
     original: Config,
     monitors: Vec<Display>,
     current: usize,
+    /// Programs of the list of background apps.
+    tray: Vec<String>,
 }
 
 struct Display {
@@ -126,7 +144,14 @@ fn main() -> Result<(), slint::PlatformError> {
     let (displays, infos) = displays();
     cfg.set_monitors(ModelRc::new(VecModel::from(infos)));
     let current = displays.iter().position(|d| d.primary).unwrap_or(0);
-    let state = Rc::new(RefCell::new(State { original: config.clone(), config, monitors: displays, current }));
+    let state = Rc::new(RefCell::new(State { original: config.clone(), config, monitors: displays, current, tray: Vec::new() }));
+    cfg.on_hex_of(|c| format!("#{:02x}{:02x}{:02x}", c.red(), c.green(), c.blue()).into());
+    cfg.on_color_of(|t| parse_hex(&t).unwrap_or_default());
+    cfg.on_is_hex(|t| parse_hex(&t).is_some());
+    let fonts: Vec<slint::SharedString> = system::fonts().into_iter().map(Into::into).collect();
+    cfg.set_fonts(ModelRc::new(VecModel::from(fonts)));
+    cfg.set_date_patterns(ModelRc::new(VecModel::from(DATES.map(slint::SharedString::from).to_vec())));
+    list_tray(&window, &mut state.borrow_mut());
     show(&window, &state.borrow());
     cfg.set_autostart(win_hooks::autostart::is_on());
 
@@ -153,19 +178,33 @@ fn main() -> Result<(), slint::PlatformError> {
             let mut state = state.borrow_mut();
             read(&window, &mut state);
             speak(&window, state.config.language);
+            samples(&window, &state.config.clock);
+            show_picture(&window, &state.config.launcher.image);
             window.global::<Cfg>().set_dirty(state.config != state.original);
             save_soon();
         }
     });
-    cfg.on_hex_typed({
+    cfg.on_choose_start_image({
         let window = window.as_weak();
-        move |text| {
+        move || {
+            let Some(path) = system::choose_picture(tr("Elige una imagen", "Choose a picture")) else { return };
             let Some(window) = window.upgrade() else { return };
-            if let Some(c) = parse_hex(&text) {
-                let cfg = window.global::<Cfg>();
-                cfg.set_accent(c);
-                cfg.invoke_edited();
-            }
+            let cfg = window.global::<Cfg>();
+            cfg.set_start_image(path.into());
+            cfg.set_start_icon(START_ICONS.len() as i32 - 1);
+            cfg.invoke_edited();
+        }
+    });
+    cfg.on_tray_changed({
+        let (window, state, save_soon) = (window.as_weak(), state.clone(), save_soon.clone());
+        move |i, on| {
+            let Some(window) = window.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let Some(exe) = state.tray.get(i as usize).cloned() else { return };
+            state.config.tray.set(&exe, on);
+            list_tray(&window, &mut state);
+            window.global::<Cfg>().set_dirty(state.config != state.original);
+            save_soon();
         }
     });
     cfg.on_monitor_picked({
@@ -183,6 +222,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let Some(window) = window.upgrade() else { return };
             let mut state = state.borrow_mut();
             state.config = state.original.clone();
+            list_tray(&window, &mut state);
             speak(&window, state.config.language);
             show(&window, &state);
             window.global::<Cfg>().set_dirty(false);
@@ -358,6 +398,17 @@ fn main() -> Result<(), slint::PlatformError> {
     let status_timer = Timer::default();
     status_timer.start(TimerMode::Repeated, Duration::from_secs(2), status);
 
+    // The clock of the sample bar.
+    let seconds = Timer::default();
+    seconds.start(TimerMode::Repeated, Duration::from_secs(1), {
+        let (window, state) = (window.as_weak(), state.clone());
+        move || {
+            if let Some(window) = window.upgrade() {
+                samples(&window, &state.borrow().config.clock);
+            }
+        }
+    });
+
     // Keeps the bars in view while this window is open.
     request_reload();
     window.run()?;
@@ -390,6 +441,46 @@ fn speak(window: &Studio, l: Language) {
     }
 }
 
+/// How the clock looks now, and each way to write the date.
+fn samples(window: &Studio, c: &Clock) {
+    let cfg = window.global::<Cfg>();
+    let (time, date) = clock::read(c);
+    cfg.set_time_now(time.into());
+    cfg.set_date_now(date.into());
+    let all = DATES.map(|d| match d {
+        "" => tr("Sin fecha", "No date").into(),
+        d => slint::SharedString::from(clock::sample(d)),
+    });
+    // Unchanged almost always, and a new list draws everything again.
+    if !cfg.get_date_samples().iter().eq(all.iter().cloned()) {
+        cfg.set_date_samples(ModelRc::new(VecModel::from(all.to_vec())));
+    }
+}
+
+fn show_picture(window: &Studio, path: &str) {
+    thread_local!(static LAST: RefCell<String> = const { RefCell::new(String::new()) });
+    if LAST.with(|l| l.replace(path.to_string()) != path) {
+        let picture = slint::Image::load_from_path(std::path::Path::new(path)).unwrap_or_default();
+        window.global::<Cfg>().set_start_picture(picture);
+    }
+}
+
+/// Background programs that are running, and whether they are on the bar.
+fn list_tray(window: &Studio, s: &mut State) {
+    let found = tray::programs();
+    let rows: Vec<TrayApp> = found
+        .iter()
+        .map(|(exe, windows)| {
+            let stem = exe.strip_suffix(".exe").unwrap_or(exe);
+            let mut letters = stem.chars();
+            let name: String = letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default();
+            TrayApp { name: name.into(), on: s.config.tray.on_bar(exe, *windows) }
+        })
+        .collect();
+    window.global::<Cfg>().set_tray_apps(ModelRc::new(VecModel::from(rows)));
+    s.tray = found.into_iter().map(|p| p.0).collect();
+}
+
 /// Copies the settings into the window.
 fn show(window: &Studio, s: &State) {
     let cfg = window.global::<Cfg>();
@@ -400,6 +491,42 @@ fn show(window: &Studio, s: &State) {
     cfg.set_hex(theme.accent.as_str().into());
     let (r, g, b) = theme.accent_rgb();
     cfg.set_accent(Color::from_rgb_f32(r, g, b));
+    let color = |(r, g, b): (f32, f32, f32)| Color::from_rgb_f32(r, g, b);
+    cfg.set_paper_hex(theme.background.as_str().into());
+    cfg.set_paper(color(theme.background_rgb()));
+    cfg.set_ink_auto(parse_hex(&theme.text).is_none());
+    cfg.set_ink_hex(if theme.text == AUTO { "#ffffff" } else { theme.text.as_str() }.into());
+    cfg.set_ink_chosen(parse_hex(&theme.text).unwrap_or(Color::from_rgb_u8(255, 255, 255)));
+    cfg.set_border(theme.border);
+    cfg.set_font(theme.font.as_str().into());
+
+    let launcher = &s.config.launcher;
+    cfg.set_start_icon(START_ICONS.iter().position(|i| *i == launcher.icon).unwrap_or(0) as i32);
+    cfg.set_start_image(launcher.image.as_str().into());
+    show_picture(window, &launcher.image);
+
+    let c = &s.config.clock;
+    cfg.set_clock_time(c.time);
+    cfg.set_clock_seconds(c.seconds);
+    cfg.set_clock_12(c.hour12);
+    cfg.set_clock_date(c.date.as_str().into());
+    cfg.set_clock_line(c.one_line);
+    cfg.set_clock_size(c.size);
+    cfg.set_clock_accent(c.accent);
+    samples(window, c);
+
+    let area = &s.config.status;
+    cfg.set_show_network(area.network);
+    cfg.set_show_volume(area.volume);
+    let has = |e| area.extra.contains(&e);
+    cfg.set_show_notifications(has(Extra::Notifications));
+    cfg.set_show_screenshot(has(Extra::Screenshot));
+    cfg.set_show_settings(has(Extra::Settings));
+    cfg.set_show_tasks(has(Extra::Tasks));
+    cfg.set_show_power(has(Extra::Power));
+    cfg.set_show_battery(has(Extra::Battery));
+    cfg.set_show_bluetooth(has(Extra::Bluetooth));
+
     cfg.set_speed(SPEEDS.iter().position(|v| *v == s.config.motion.speed).unwrap_or(1) as i32);
     cfg.set_win_key(s.config.launcher.win_key);
     cfg.set_menu(s.config.menu.enabled);
@@ -416,6 +543,7 @@ fn show(window: &Studio, s: &State) {
         cfg.set_stretch(rule.stretch);
         cfg.set_height(rule.height);
         cfg.set_icon(rule.icon_size);
+        cfg.set_spacing(rule.spacing);
         cfg.set_all_windows(rule.all_windows);
         cfg.set_reveal(rule.reveal_delay_ms as f32);
         cfg.set_hide(rule.hide_delay_ms as f32);
@@ -425,13 +553,50 @@ fn show(window: &Studio, s: &State) {
 /// Copies the window into the settings.
 fn read(window: &Studio, s: &mut State) {
     let cfg = window.global::<Cfg>();
-    let mut theme = Theme { glass: cfg.get_glass(), tint: cfg.get_tint(), radius: cfg.get_radius(), ..s.config.theme.clone() };
+    let mut theme = Theme {
+        glass: cfg.get_glass(),
+        tint: cfg.get_tint(),
+        radius: cfg.get_radius(),
+        border: cfg.get_border(),
+        font: cfg.get_font().into(),
+        ..s.config.theme.clone()
+    };
+    if parse_hex(&cfg.get_paper_hex()).is_some() {
+        theme.background = cfg.get_paper_hex().into();
+    }
+    if cfg.get_ink_auto() {
+        theme.text = AUTO.into();
+    } else if parse_hex(&cfg.get_ink_hex()).is_some() {
+        theme.text = cfg.get_ink_hex().into();
+    }
     if parse_hex(&cfg.get_hex()).is_some() {
         theme.accent = cfg.get_hex().to_string();
     }
     s.config.theme = theme;
     s.config.motion.speed = SPEEDS[(cfg.get_speed().max(0) as usize).min(3)];
     s.config.launcher.win_key = cfg.get_win_key();
+    s.config.launcher.icon = START_ICONS[(cfg.get_start_icon().max(0) as usize).min(START_ICONS.len() - 1)];
+    s.config.launcher.image = cfg.get_start_image().into();
+    s.config.clock = Clock {
+        time: cfg.get_clock_time(),
+        seconds: cfg.get_clock_seconds(),
+        hour12: cfg.get_clock_12(),
+        date: cfg.get_clock_date().into(),
+        one_line: cfg.get_clock_line(),
+        size: cfg.get_clock_size(),
+        accent: cfg.get_clock_accent(),
+    };
+    let extra = Extra::ALL.into_iter().filter(|e| match e {
+        Extra::Notifications => cfg.get_show_notifications(),
+        Extra::Screenshot => cfg.get_show_screenshot(),
+        Extra::Settings => cfg.get_show_settings(),
+        Extra::Tasks => cfg.get_show_tasks(),
+        Extra::Power => cfg.get_show_power(),
+        Extra::Battery => cfg.get_show_battery(),
+        Extra::Bluetooth => cfg.get_show_bluetooth(),
+    });
+    s.config.status =
+        StatusArea { network: cfg.get_show_network(), volume: cfg.get_show_volume(), extra: extra.collect() };
     s.config.menu.enabled = cfg.get_menu();
     s.config.games.mode = if cfg.get_game_mode() == 1 { GameMode::Off } else { GameMode::Quiet };
     s.config.language = LANGUAGES[(cfg.get_language().max(0) as usize).min(2)];
@@ -443,6 +608,7 @@ fn read(window: &Studio, s: &mut State) {
         stretch: cfg.get_stretch(),
         height: cfg.get_height(),
         icon_size: cfg.get_icon(),
+        spacing: cfg.get_spacing(),
         all_windows: cfg.get_all_windows(),
         reveal_delay_ms: cfg.get_reveal() as u32,
         hide_delay_ms: cfg.get_hide() as u32,
@@ -468,21 +634,32 @@ fn displays() -> (Vec<Display>, Vec<MonitorInfo>) {
 
 fn presets() -> Vec<Preset> {
     [
-        ("Midnight Glass", true, 0.62, 18.0, "#a78bfa"),
-        ("OLED Pure Black", false, 1.0, 18.0, "#f5f5f5"),
-        ("Cupertino Frost", true, 0.34, 20.0, "#0a84ff"),
-        ("Minimal Pill", true, 0.78, 40.0, "#34d399"),
-        ("Compact Pro", false, 1.0, 8.0, "#fb923c"),
-        ("Rosé", true, 0.5, 24.0, "#fb7185"),
+        ("Midnight Glass", true, 0.62, 18.0, "#a78bfa", "#000000"),
+        ("OLED Pure Black", false, 1.0, 18.0, "#f5f5f5", "#000000"),
+        ("Cupertino Frost", true, 0.34, 20.0, "#0a84ff", "#000000"),
+        ("Minimal Pill", true, 0.78, 40.0, "#34d399", "#000000"),
+        ("Compact Pro", false, 1.0, 8.0, "#fb923c", "#000000"),
+        ("Rosé", true, 0.5, 24.0, "#fb7185", "#000000"),
+        ("Deep Ocean", true, 0.72, 20.0, "#38bdf8", "#0b1f3a"),
+        ("Forest", true, 0.74, 18.0, "#a3e635", "#14301b"),
+        ("Nebula", true, 0.7, 26.0, "#e879f9", "#2a0f3d"),
+        ("Ember", true, 0.76, 16.0, "#f97316", "#3a1408"),
+        ("Dracula", false, 1.0, 14.0, "#f472b6", "#282a36"),
+        ("Nordic", false, 1.0, 14.0, "#38bdf8", "#3b4252"),
+        ("Daylight", true, 0.8, 20.0, "#0a84ff", "#f5f5f7"),
+        ("Sakura", true, 0.82, 28.0, "#ec4899", "#fde8ef"),
+        ("Paper", false, 1.0, 12.0, "#b45309", "#fdf6e3"),
     ]
     .into_iter()
-    .map(|(name, glass, tint, radius, hex)| Preset {
+    .map(|(name, glass, tint, radius, hex, background)| Preset {
         name: name.into(),
         glass,
         tint,
         radius,
         accent: parse_hex(hex).unwrap_or_default(),
         hex: hex.into(),
+        background: parse_hex(background).unwrap_or_default(),
+        background_hex: background.into(),
     })
     .collect()
 }
@@ -506,6 +683,6 @@ mod tests {
         for bad in ["", "0a84ff", "#0a84f", "#0a84fg", "#ñññ", "#+a84ff0"] {
             assert_eq!(parse_hex(bad), None, "{bad}");
         }
-        assert!(presets().iter().all(|p| parse_hex(&p.hex).is_some()));
+        assert!(presets().iter().all(|p| parse_hex(&p.hex).is_some() && parse_hex(&p.background_hex).is_some()));
     }
 }

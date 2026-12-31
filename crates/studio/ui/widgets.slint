@@ -11,6 +11,14 @@ export struct Preset {
     radius: float,
     accent: color,
     hex: string,
+    background: color,
+    background-hex: string,
+}
+
+// A program with an icon next to the clock.
+export struct TrayApp {
+    name: string,
+    on: bool,
 }
 
 export global Cfg {
@@ -23,6 +31,60 @@ export global Cfg {
     in-out property <color> accent: #a78bfa;
     in-out property <string> hex: "#a78bfa";
     in property <[Preset]> presets;
+    in-out property <color> paper: black;
+    in-out property <string> paper-hex: "#000000";
+    // Black or white, whichever reads better
+    in-out property <bool> ink-auto: true;
+    in-out property <color> ink-chosen: white;
+    in-out property <string> ink-hex: "#ffffff";
+    out property <color> ink: !ink-auto ? ink-chosen : light(paper) ? #141417 : white;
+    in-out property <float> border: 0.13;
+    // Empty for the usual one
+    in-out property <string> font;
+    out property <string> family: font == "" ? "Segoe UI Variable Text" : font;
+    in property <[string]> fonts;
+
+    // Button of the launcher, in the order of `StartIcon`
+    in-out property <int> start-icon: 0;
+    in-out property <string> start-image;
+    in property <image> start-picture;
+    in property <image> mark: @image-url("img/mark.png");
+    callback choose-start-image();
+
+    in-out property <bool> clock-time: true;
+    in-out property <bool> clock-seconds: false;
+    in-out property <bool> clock-12: false;
+    in-out property <string> clock-date: "ddd d MMM";
+    in-out property <bool> clock-line: false;
+    in-out property <float> clock-size: 13.5;
+    in-out property <bool> clock-accent: false;
+    // How it looks right now, and how each date pattern would
+    in property <string> time-now: "12:30";
+    in property <string> date-now;
+    in property <[string]> date-patterns;
+    in property <[string]> date-samples;
+
+    // Icons next to the clock
+    in-out property <bool> show-network: true;
+    in-out property <bool> show-volume: true;
+    in-out property <bool> show-notifications: false;
+    in-out property <bool> show-screenshot: false;
+    in-out property <bool> show-settings: false;
+    in-out property <bool> show-tasks: false;
+    in-out property <bool> show-power: false;
+    in-out property <bool> show-battery: false;
+    in-out property <bool> show-bluetooth: false;
+    in property <[TrayApp]> tray-apps;
+    callback tray-changed(int, bool);
+
+    pure callback hex-of(color) -> string;
+    pure callback color-of(string) -> color;
+    pure callback is-hex(string) -> bool;
+
+    // Same rule as `Theme::text_rgb`
+    public pure function light(c: color) -> bool {
+        return (0.299 * c.red + 0.587 * c.green + 0.114 * c.blue) / 255 > 0.55;
+    }
 
     // The display being edited
     in property <[MonitorInfo]> monitors;
@@ -33,6 +95,7 @@ export global Cfg {
     in-out property <bool> stretch: true;
     in-out property <float> height: 56;
     in-out property <float> icon: 32;
+    in-out property <float> spacing: 16;
     in-out property <bool> all-windows: true;
     in-out property <float> reveal: 60;
     in-out property <float> hide: 450;
@@ -69,7 +132,6 @@ export global Cfg {
 
     callback edited();
     callback monitor-picked(int);
-    callback hex-typed(string);
     callback autostart-changed(bool);
     callback undo();
     // Turns the whole of Onyx on or off.
@@ -308,19 +370,261 @@ export component Action inherits Rectangle {
     }
 }
 
+export component Field inherits Rectangle {
+    in-out property <string> text;
+    in property <string> label;
+    callback edited(string);
+    width: 116px;
+    height: 34px;
+    border-radius: 10px;
+    background: #ffffff10;
+    border-width: input.has-focus ? 1px : 0px;
+    border-color: Cfg.accent;
+    input := TextInput {
+        x: 12px;
+        width: parent.width - 24px;
+        height: 100%;
+        vertical-alignment: center;
+        color: Ink.text;
+        text <=> root.text;
+        single-line: true;
+        accessible-label: root.label;
+        edited => { root.edited(self.text); }
+    }
+}
+
+// Something to pick among others.
+export component Tile inherits Rectangle {
+    in property <bool> selected;
+    in property <string> label;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.label;
+    horizontal-stretch: 1;
+    border-radius: 12px;
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Cfg.accent : (touch.has-hover ? #ffffff40 : Ink.line);
+    background: touch.has-hover ? #ffffff14 : #ffffff0a;
+    animate border-color, background { duration: 120ms; }
+    @children
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// A color: ready-made ones, any other with the pointer, or its code.
+export component ColorCard inherits Card {
+    in property <string> title;
+    in property <string> hint;
+    in-out property <string> hex;
+    in-out property <color> value;
+    in property <[color]> swatches;
+    callback edited();
+    property <bool> open;
+    property <float> h;
+    property <float> s;
+    property <float> v;
+
+    function take(c: color) {
+        root.value = c;
+        root.hex = Cfg.hex-of(c);
+        root.edited();
+    }
+    function mix() {
+        root.take(Colors.hsv(root.h, root.s, root.v));
+    }
+    function start-from(c: color) {
+        root.h = c.to-hsv().hue;
+        root.s = c.to-hsv().saturation;
+        root.v = c.to-hsv().value;
+    }
+
+    Row {
+        title: root.title;
+        hint: root.hint;
+        HorizontalLayout {
+            spacing: 10px;
+            Field {
+                label: root.title;
+                text <=> root.hex;
+                edited(text) => {
+                    if (Cfg.is-hex(text)) {
+                        root.value = Cfg.color-of(text);
+                        root.start-from(root.value);
+                        root.edited();
+                    }
+                }
+            }
+            Action {
+                text: root.open ? Cfg.t("Cerrar", "Close") : Cfg.t("Elegir otro", "Pick another");
+                clicked => {
+                    root.start-from(root.value);
+                    root.open = !root.open;
+                }
+            }
+        }
+    }
+    VerticalLayout {
+        spacing: 8px;
+        for row in Math.ceil(root.swatches.length / 12): HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            for col in min(12, root.swatches.length - row * 12): Rectangle {
+                property <color> c: root.swatches[row * 12 + col];
+                width: 34px;
+                height: 34px;
+                border-radius: 17px;
+                border-width: root.value == self.c ? 2px : 0px;
+                border-color: Ink.text;
+                Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: parent.c;
+                    border-width: 1px;
+                    border-color: #ffffff30;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.take(parent.c);
+                        root.start-from(parent.c);
+                    }
+                }
+            }
+        }
+    }
+    if root.open: VerticalLayout {
+        spacing: 12px;
+        square := Rectangle {
+            height: 150px;
+            border-radius: 12px;
+            clip: true;
+            background: @linear-gradient(90deg, white 0%, Colors.hsv(root.h, 1, 1) 100%);
+            Rectangle {
+                border-radius: 12px;
+                background: @linear-gradient(180deg, transparent 0%, black 100%);
+            }
+            Rectangle {
+                x: root.s * parent.width - 8px;
+                y: (1 - root.v) * parent.height - 8px;
+                width: 16px;
+                height: 16px;
+                border-radius: 8px;
+                border-width: 2px;
+                border-color: white;
+                background: root.value;
+            }
+            TouchArea {
+                function follow() {
+                    root.s = clamp(self.mouse-x / self.width, 0, 1);
+                    root.v = 1 - clamp(self.mouse-y / self.height, 0, 1);
+                    root.mix();
+                }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) { self.follow(); }
+                }
+                moved => { self.follow(); }
+            }
+        }
+        Rectangle {
+            height: 18px;
+            border-radius: 9px;
+            background: @linear-gradient(90deg, #ff0000 0%, #ffff00 16.6%, #00ff00 33.3%, #00ffff 50%, #0000ff 66.6%, #ff00ff 83.3%, #ff0000 100%);
+            Rectangle {
+                x: root.h / 360 * parent.width - 9px;
+                width: 18px;
+                height: 18px;
+                border-radius: 9px;
+                border-width: 3px;
+                border-color: white;
+                background: Colors.hsv(root.h, 1, 1);
+            }
+            TouchArea {
+                function follow() {
+                    root.h = clamp(self.mouse-x / self.width, 0, 0.999) * 360;
+                    // Grey has no hue: moving it would do nothing.
+                    if (root.s < 0.05) { root.s = 0.7; }
+                    if (root.v < 0.05) { root.v = 0.7; }
+                    root.mix();
+                }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.down) { self.follow(); }
+                }
+                moved => { self.follow(); }
+            }
+        }
+    }
+}
+
+// Same drawings as `paint_start` in the bar.
+export component StartIcon inherits Rectangle {
+    in property <int> kind;
+    in property <length> size: 32px;
+    in property <color> ink: Cfg.ink;
+    in property <color> accent: Cfg.accent;
+    width: root.size;
+    height: root.size;
+    property <int> side: root.kind == 2 ? 3 : 2;
+    property <length> tile: root.size * (root.kind == 1 ? 0.35 : root.kind == 2 ? 0.18 : 0.27);
+    property <length> gap: root.size * (root.kind == 1 ? 0.05 : root.kind == 2 ? 0.1 : 0.13);
+    property <length> start: (root.size - root.tile * root.side - root.gap * (root.side - 1)) / 2;
+    if root.kind < 3 || (root.kind == 7 && Cfg.start-picture.width == 0): Rectangle {
+        for n in root.side * root.side: Rectangle {
+            x: root.start + mod(n, root.side) * (root.tile + root.gap);
+            y: root.start + floor(n / root.side) * (root.tile + root.gap);
+            width: root.tile;
+            height: root.tile;
+            border-radius: root.tile * (root.kind == 1 ? 0.08 : root.kind == 2 ? 0.5 : 0.34);
+            background: n == root.side * root.side - 1 && root.kind != 1 ? root.accent : root.ink;
+        }
+    }
+    if root.kind == 3: Rectangle {
+        Rectangle {
+            width: root.size * 0.72;
+            height: self.width;
+            border-radius: self.width / 2;
+            border-width: root.size * 0.11;
+            border-color: root.ink;
+        }
+        Rectangle {
+            width: root.size * 0.22;
+            height: self.width;
+            border-radius: self.width / 2;
+            background: root.accent;
+        }
+    }
+    if root.kind == 4 || root.kind == 5: Glyph {
+        width: 100%;
+        height: 100%;
+        text: root.kind == 4 ? "\u{e80f}" : "\u{e721}";
+        font-size: root.size * 0.66;
+        color: root.ink;
+    }
+    if root.kind == 6 || (root.kind == 7 && Cfg.start-picture.width > 0): Image {
+        width: 100%;
+        height: 100%;
+        image-fit: contain;
+        source: root.kind == 6 ? Cfg.mark : Cfg.start-picture;
+    }
+}
+
+component StatusGlyph inherits Glyph {
+    width: 28px;
+    font-size: 15px;
+    color: Cfg.ink;
+}
+
 // The bar at real size, on a sample wallpaper.
 export component Preview inherits Rectangle {
-    in property <bool> glass: Cfg.glass;
-    in property <float> tint: Cfg.tint;
-    in property <float> radius: Cfg.radius;
-    in property <color> accent: Cfg.accent;
-    in property <bool> dock: Cfg.dock;
-    in property <float> bar: Cfg.height;
-    in property <float> icon: Cfg.icon;
-    property <length> bar-h: root.bar * 1px;
-    property <length> icon-h: root.icon * 1px;
-    property <length> cell: root.icon-h + 16px;
-    property <length> wanted: 16px + root.cell * 5 + 10px + 56px + 62px;
+    property <length> bar-h: Cfg.height * 1px;
+    property <length> icon-h: Cfg.icon * 1px;
+    property <length> gap: Cfg.spacing * 1px;
+    property <length> cell: root.icon-h + root.gap;
+    property <length> wanted: 18px + root.cell * 5 + status.preferred-width;
+    property <bool> two-lines: Cfg.clock-time && Cfg.date-now != "" && !Cfg.clock-line;
+    property <float> k: min(Cfg.clock-size / 13.5, (Cfg.height - 4) / (root.two-lines ? 34 : 18));
     height: 210px;
     border-radius: 18px;
     clip: true;
@@ -334,17 +638,17 @@ export component Preview inherits Rectangle {
         background: @radial-gradient(circle, #ffd9a055 0%, #ffd9a000 70%);
     }
     strip := Rectangle {
-        width: root.dock ? min(root.wanted, parent.width - 24px) : parent.width;
+        width: Cfg.dock ? min(root.wanted, parent.width - 24px) : parent.width;
         height: root.bar-h;
-        y: parent.height - self.height - (root.dock ? 14px : 0px);
+        y: parent.height - self.height - (Cfg.dock ? 14px : 0px);
         clip: true;
-        border-radius: root.dock ? min(root.radius * 1px, self.height / 2) : 0px;
-        border-width: root.dock ? 1px : 0px;
-        border-color: #ffffff24;
-        background: root.glass ? black.with-alpha(root.tint) : black;
+        border-radius: Cfg.dock ? min(Cfg.radius * 1px, self.height / 2) : 0px;
+        border-width: Cfg.dock ? 1px : 0px;
+        border-color: Cfg.ink.with-alpha(Cfg.border);
+        background: Cfg.glass ? Cfg.paper.with-alpha(Cfg.tint) : Cfg.paper;
         animate width, border-radius { duration: 200ms; easing: ease-out-quint; }
         for c[i] in [Colors.transparent, #ffb83d, #3aa0ff, #37c978, #ef6351]: Rectangle {
-            x: (root.dock ? 8px : (strip.width - root.cell * 5) / 2) + i * root.cell + 8px;
+            x: (Cfg.dock ? 8px : (strip.width - root.cell * 5) / 2) + i * root.cell + root.gap / 2;
             y: (strip.height - root.icon-h) / 2 - 1.5px;
             width: root.icon-h;
             height: root.icon-h;
@@ -352,19 +656,7 @@ export component Preview inherits Rectangle {
                 border-radius: root.icon-h * 0.24;
                 background: c;
             }
-            if i == 0: Rectangle {
-                for p[n] in 4: Rectangle {
-                    property <length> d: root.icon-h * 0.27;
-                    property <length> gap: root.icon-h * 0.13;
-                    property <length> start: (root.icon-h - self.d * 2 - self.gap) / 2;
-                    x: self.start + mod(n, 2) * (self.d + self.gap);
-                    y: self.start + floor(n / 2) * (self.d + self.gap);
-                    width: self.d;
-                    height: self.d;
-                    border-radius: self.d * 0.34;
-                    background: n == 3 ? root.accent : #ffffffea;
-                }
-            }
+            if i == 0: StartIcon { kind: Cfg.start-icon; size: root.icon-h; }
             if i > 0 && i < 4: Rectangle {
                 property <length> len: i == 1 ? 14px : 4px;
                 x: (parent.width - self.len) / 2;
@@ -372,41 +664,57 @@ export component Preview inherits Rectangle {
                 width: self.len;
                 height: 3px;
                 border-radius: 1.5px;
-                background: i == 1 ? root.accent : #ffffff8c;
+                background: i == 1 ? Cfg.accent : Cfg.ink.with-alpha(0.55);
             }
         }
-        Glyph {
-            x: strip.width - 70px - 56px;
-            width: 28px;
+        status := HorizontalLayout {
+            x: strip.width - self.width;
+            width: self.preferred-width;
             height: 100%;
-            text: "\u{e839}";
-            font-size: 15px;
-        }
-        Glyph {
-            x: strip.width - 70px - 28px;
-            width: 28px;
-            height: 100%;
-            text: "\u{e995}";
-            font-size: 15px;
-        }
-        Text {
-            x: strip.width - 104px;
-            y: strip.height / 2 - 17px;
-            width: 92px;
-            text: "12:30";
-            color: #fffffff2;
-            font-size: 13.5px;
-            font-weight: 600;
-            horizontal-alignment: right;
-        }
-        Text {
-            x: strip.width - 104px;
-            y: strip.height / 2;
-            width: 92px;
-            text: Cfg.t("lu. 4 may.", "Mon 4 May");
-            color: #ffffff94;
-            font-size: 11px;
-            horizontal-alignment: right;
+            padding-right: 12px;
+            if Cfg.show-notifications: StatusGlyph { text: "\u{ea8f}"; }
+            if Cfg.show-screenshot: StatusGlyph { text: "\u{f406}"; }
+            if Cfg.show-settings: StatusGlyph { text: "\u{e713}"; }
+            if Cfg.show-tasks: StatusGlyph { text: "\u{e9d9}"; }
+            if Cfg.show-power: StatusGlyph { text: "\u{e7e8}"; }
+            if Cfg.show-bluetooth: StatusGlyph { text: "\u{e702}"; }
+            if Cfg.show-network: StatusGlyph { text: "\u{e839}"; }
+            if Cfg.show-volume: StatusGlyph { text: "\u{e995}"; }
+            if Cfg.clock-time || Cfg.date-now != "": Rectangle { width: 9px; }
+            if root.two-lines: VerticalLayout {
+                alignment: center;
+                Text {
+                    text: Cfg.time-now;
+                    color: Cfg.clock-accent ? Cfg.accent : Cfg.ink;
+                    font-family: Cfg.family;
+                    font-size: 13.5px * root.k;
+                    font-weight: 600;
+                    horizontal-alignment: right;
+                }
+                Text {
+                    text: Cfg.date-now;
+                    color: Cfg.ink.with-alpha(0.58);
+                    font-family: Cfg.family;
+                    font-size: 11px * root.k;
+                    horizontal-alignment: right;
+                }
+            }
+            if !root.two-lines && Cfg.date-now != "": Text {
+                text: Cfg.date-now;
+                color: Cfg.ink.with-alpha(0.58);
+                font-family: Cfg.family;
+                font-size: 13px * root.k;
+                vertical-alignment: center;
+            }
+            if !root.two-lines && Cfg.date-now != "" && Cfg.clock-time: Rectangle { width: 9px; }
+            if !root.two-lines && Cfg.clock-time: Text {
+                text: Cfg.time-now;
+                color: Cfg.clock-accent ? Cfg.accent : Cfg.ink;
+                font-family: Cfg.family;
+                font-size: 13.5px * root.k;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
         }
     }
 }

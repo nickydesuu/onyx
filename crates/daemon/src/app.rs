@@ -6,13 +6,13 @@ use crate::{
     guard,
     launcher::{self, Command, Launcher},
     log,
-    menu::{Action, AppInfo, Menu, TrayInfo},
+    menu::{Action, AppInfo, Menu},
     status::{Status, Zone},
     studio,
     win,
 };
 use shell_core::{
-    config::{Config, GameMode, Pin},
+    config::{Config, Extra, GameMode, Pin, StartIcon},
     files, lang,
 };
 use shell_ui::{
@@ -23,7 +23,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
 };
-use win_hooks::{apps, desktop, games, keyboard, monitors, mouse, network, taskbar, tray};
+use win_hooks::{apps, bluetooth, clock, desktop, games, keyboard, monitors, mouse, network, taskbar, tray};
 use windows::{
     core::{w, Result},
     Win32::{
@@ -53,6 +53,7 @@ const MSG_TRAY: u32 = WM_APP + 17;
 const MSG_RELOAD: u32 = WM_APP + 18;
 const MSG_MENU: u32 = WM_APP + 19;
 const MSG_START: u32 = WM_APP + 20;
+const MSG_BLUETOOTH: u32 = WM_APP + 21;
 
 const TIMER_CLOCK: usize = 1;
 const TIMER_WINDOWS: usize = 2;
@@ -82,6 +83,38 @@ impl Shared {
         (r, g, b, 1.0)
     }
 
+    /// Colors, font and speed of everything that is drawn.
+    fn dress(&mut self) {
+        let theme = &self.config.theme;
+        self.gfx.time_scale = self.config.motion.speed.duration();
+        self.gfx.font = theme.font.as_str().into();
+        self.gfx.ink = theme.text_rgb();
+        self.gfx.paper = theme.background_rgb();
+    }
+
+    /// Picture for the button that opens the launcher: `None` if it is drawn,
+    /// `Some(None)` while it loads.
+    pub fn start_picture(&self) -> Option<Option<Bitmap>> {
+        let path = match self.config.launcher.icon {
+            StartIcon::Onyx => std::env::current_exe().ok()?.to_string_lossy().into_owned(),
+            StartIcon::Image if !self.config.launcher.image.is_empty() => self.config.launcher.image.clone(),
+            _ => return None,
+        };
+        let key = format!("start:{path}");
+        if self.wanted.borrow_mut().insert(key.clone()) {
+            self.loader.request(if self.config.launcher.icon == StartIcon::Onyx {
+                Request::Icon { key: key.clone(), sources: vec![path] }
+            } else {
+                Request::Picture { key: key.clone(), path }
+            });
+        }
+        match self.icons.get(&key) {
+            None => Some(None),
+            Some(None) => None,
+            Some(Some(bmp)) => Some(Some(bmp.clone())),
+        }
+    }
+
     /// Asks for an icon once; it arrives later as a message.
     pub fn want_icon(&self, key: &str, sources: Vec<String>) {
         if self.wanted.borrow_mut().insert(key.to_string()) {
@@ -101,9 +134,7 @@ struct App {
     /// When the card last closed. Clicking its button closes it first, by
     /// taking the focus away, and must not open it again.
     flyout_closed: std::time::Instant,
-    /// The open menu belongs to an icon of the card, which waits behind it.
-    menu_on_card: bool,
-    /// The same for a menu of the program itself.
+    /// Menu that a program opened for its icon of the card, which waits behind.
     app_menu: Option<tray::AppMenu>,
     explorer: u32,
     watcher: Option<taskbar::Watcher>,
@@ -128,6 +159,8 @@ struct App {
     returns: u8,
     /// When the launcher last lost the focus.
     launcher_left: std::time::Instant,
+    /// The next tick of the clock starts a minute.
+    next_minute: bool,
     /// Full-screen game or video on top.
     covered: Option<apps::Fullscreen>,
 }
@@ -162,17 +195,17 @@ pub fn run() -> Result<()> {
         SHELL_HOOK.set(RegisterWindowMessageW(w!("SHELLHOOK")));
 
         let config = load_config();
-        let mut gfx = Gfx::new()?;
-        gfx.time_scale = config.motion.speed.duration();
         lang::choose(config.language);
-        let shared = Shared {
-            gfx,
+        let mut shared = Shared {
+            gfx: Gfx::new()?,
             config,
             loader: Loader::new(control, MSG_REPLY, ICON_PX),
             status: Status::new(control, MSG_AUDIO, MSG_NETWORK),
             icons: HashMap::new(),
             wanted: RefCell::default(),
         };
+        shared.dress();
+        shared.status.configure(&shared.config.status, control, MSG_BLUETOOTH);
         let launcher = Launcher::new(&shared)?;
         let flyout = Flyout::new(&shared)?;
         let menu = Menu::new(&shared)?;
@@ -185,7 +218,6 @@ pub fn run() -> Result<()> {
             flyout,
             menu,
             flyout_closed: std::time::Instant::now(),
-            menu_on_card: false,
             app_menu: None,
             explorer: 0,
             watcher: None,
@@ -200,6 +232,7 @@ pub fn run() -> Result<()> {
             tries: 0,
             returns: 0,
             launcher_left: std::time::Instant::now(),
+            next_minute: true,
             covered: None,
         };
 
@@ -259,7 +292,7 @@ impl App {
         }
         self.preview();
         self.refresh();
-        self.tick();
+        self.tick(true);
     }
 
     fn add_bar(&mut self, m: monitors::Monitor, rule: shell_core::config::BarRule) {
@@ -371,12 +404,19 @@ impl App {
         h == self.launcher.hwnd || h == self.flyout.hwnd || self.menu.owns(h) || self.bars.iter().any(|b| b.hwnd == h)
     }
 
-    fn tick(&mut self) {
-        let (_, _, wait) = win::clock();
+    fn tick(&mut self, minute: bool) {
+        let (wait, next_minute) = clock::next(&self.shared.config.clock);
+        // The timer that is due then knows what it was set for.
+        self.next_minute = next_minute;
         unsafe { SetTimer(Some(self.control), TIMER_CLOCK, wait, None) };
-        self.shared.status.poll_network();
+        if minute {
+            self.shared.status.poll();
+        }
         for b in &mut self.bars {
-            report(b.tick(&self.shared));
+            if minute {
+                report(b.update_status(&self.shared));
+            }
+            report(b.tick(&self.shared, minute));
         }
     }
 
@@ -391,21 +431,8 @@ impl App {
         if self.flyout.open.is_some() {
             self.flyout_closed = std::time::Instant::now();
         }
-        if std::mem::take(&mut self.menu_on_card) {
-            report(self.menu.hide(&self.shared));
-        }
         self.app_menu = None;
         report(self.flyout.hide(&self.shared));
-    }
-
-    /// The menu in front of the card is gone: the card is in use again.
-    fn back_to_card(&mut self) {
-        self.menu_on_card = false;
-        if self.shared.status.overflow().is_empty() {
-            return self.close_card();
-        }
-        win::set_topmost(self.flyout.hwnd, true);
-        apps::activate(self.flyout.hwnd);
     }
 
     fn check_app_menu(&mut self) {
@@ -435,7 +462,7 @@ impl App {
         if let Some(b) = self.bars.iter().find(|b| b.hwnd == bar) {
             self.holder = bar;
             report(self.flyout.show(&self.shared, card, x, b.top(), b.monitor.rect, b.monitor.scale));
-            if card == Card::Network {
+            if matches!(card, Card::Network | Card::Bluetooth) {
                 unsafe { SetTimer(Some(self.flyout.hwnd), flyout::TIMER_REFRESH, 2500, None) };
             }
         }
@@ -466,33 +493,43 @@ impl App {
         }
     }
 
-    /// Our own menu for a background program.
-    fn tray_menu(&mut self, id: u64, bar: Option<(HWND, i32)>) {
-        let Some(t) = self.shared.status.tray.iter().find(|t| t.id == id) else { return };
-        let owner = tray::owner(id);
-        let system = owner.as_ref().is_none_or(|(_, exe)| in_windows_folder(exe));
-        let tip = t.tip.lines().next().unwrap_or_default().trim();
-        let name = match &owner {
-            Some((_, exe)) if !system => self.launcher.describe(None, exe).0,
-            _ if !tip.is_empty() => tip.chars().take(32).collect(),
-            _ => win::tr("esta app", "this app").to_string(),
-        };
-        let info = TrayInfo {
-            id,
-            name,
-            exe: t.exe.clone(),
-            on_bar: t.promoted,
-            process: owner.filter(|_| !system).map(|o| o.0),
-        };
-        self.holder = bar.map_or(self.holder, |b| b.0);
-        if bar.is_some() {
+    /// The menu of a background program is its own, as in Windows. The card
+    /// stays behind it if the icon was there.
+    fn tray_menu(&mut self, id: u64, on_card: bool) {
+        if on_card {
+            self.app_menu = tray::AppMenu::expect(id);
+            unsafe { SetTimer(Some(self.flyout.hwnd), flyout::TIMER_APP_MENU, tray::AppMenu::CHECK_MS, None) };
+        } else {
             self.close_card();
         }
-        self.menu_on_card = bar.is_none();
-        self.app_menu = None;
-        report(self.menu.show_tray(&self.shared, win::cursor(), bar.map(|b| b.1), info));
+        tray_click(id, WM_RBUTTONDOWN);
+        tray_click(id, WM_RBUTTONUP);
     }
 
+    /// A button the user added next to the clock.
+    fn extra(&mut self, e: Extra, x: i32, bar: HWND) {
+        let page = match e {
+            Extra::Bluetooth => {
+                if let Some(b) = &self.shared.status.bluetooth {
+                    b.refresh();
+                }
+                self.flyout.set_bluetooth(bluetooth::state());
+                return self.open_card(Card::Bluetooth, x, bar);
+            }
+            Extra::Power => {
+                let Some(top) = self.bars.iter().find(|b| b.hwnd == bar).map(|b| b.top()) else { return };
+                self.close_card();
+                self.holder = bar;
+                return report(self.menu.show_power(&self.shared, x, top));
+            }
+            Extra::Notifications => "ms-actioncenter:",
+            Extra::Screenshot => "ms-screenclip:",
+            Extra::Settings => "ms-settings:",
+            Extra::Tasks => "taskmgr.exe",
+            Extra::Battery => "ms-settings:powersleep",
+        };
+        launcher::open(page.into());
+    }
     /// One wheel notch is 120 units and changes the volume by 2 points.
     fn scroll_volume(&self, delta: i32) {
         if let (Some(a), Some(v)) = (&self.shared.status.audio, self.shared.status.volume) {
@@ -566,6 +603,7 @@ impl App {
                     self.flyout.set_network(network::state());
                     self.open_card(Card::Network, x, bar);
                 }
+                Zone::Extra(e) => self.extra(e, x, bar),
                 Zone::Tray(_) => {}
             },
             Click::Launcher => self.toggle_launcher(),
@@ -616,11 +654,22 @@ impl App {
     /// again, so dragging a slider in the studio stays smooth.
     fn reload(&mut self) {
         let config = load_config();
-        self.shared.gfx.time_scale = config.motion.speed.duration();
-        let theme_changed = lang::choose(config.language) || config.theme != self.shared.config.theme;
-        self.shared.config = config;
-        if theme_changed {
+        let old = std::mem::replace(&mut self.shared.config, config);
+        let new = &self.shared.config;
+        let clock_changed = new.clock != old.clock;
+        let looks_changed = lang::choose(new.language)
+            || new.theme != old.theme
+            || clock_changed
+            || new.status != old.status
+            || (new.launcher.icon, &new.launcher.image) != (old.launcher.icon, &old.launcher.image);
+        self.shared.dress();
+        self.shared.status.configure(&self.shared.config.status, self.control, MSG_BLUETOOTH);
+        if looks_changed {
             self.launcher.invalidate();
+        }
+        if self.shared.config.tray != old.tray {
+            self.shared.status.update_tray(&self.shared.gfx, &self.shared.config.tray);
+            self.status_changed();
         }
 
         let mut bars = std::mem::take(&mut self.bars);
@@ -630,7 +679,7 @@ impl App {
             match old {
                 Some(mut b) if b.accepts(&rule) => {
                     b.set_stretch(rule.stretch);
-                    if theme_changed {
+                    if looks_changed {
                         report(b.repaint(&self.shared));
                     }
                     self.bars.push(b);
@@ -645,6 +694,10 @@ impl App {
         drop(bars);
         self.preview();
         self.refresh();
+        if clock_changed {
+            // Seconds need the clock to run faster, or no longer.
+            self.tick(false);
+        }
     }
 
     /// While the studio is open every bar stays in view.
@@ -710,13 +763,10 @@ impl App {
                 // Already closed if an entry was chosen.
                 if self.menu.open {
                     report(self.menu.hide(&self.shared));
-                    if std::mem::take(&mut self.menu_on_card) && apps::foreground() != self.flyout.hwnd {
-                        self.close_card();
-                    }
                 }
             }
             // It stays behind the menu of one of its icons.
-            MSG_DEACTIVATED if self.menu_on_card || self.app_menu.is_some() => {}
+            MSG_DEACTIVATED if self.app_menu.is_some() => {}
             MSG_DEACTIVATED => self.close_card(),
             MSG_MENU => {
                 self.close_card();
@@ -734,6 +784,10 @@ impl App {
                 } else if self.flyout.open == Some(Card::Network) {
                     report(self.flyout.paint(&self.shared));
                 }
+            }
+            MSG_BLUETOOTH => {
+                self.flyout.set_bluetooth(bluetooth::state());
+                self.status_changed();
             }
             MSG_RELOAD => self.reload(),
             MSG_TRAY => unsafe {
@@ -758,11 +812,14 @@ impl App {
                 let _ = unsafe { KillTimer(Some(self.control), wp.0) };
                 match wp.0 {
                     TIMER_CLOCK => {
-                        self.tick();
-                        keyboard::renew();
-                        mouse::renew();
-                        // In case the studio closed without saying so.
-                        self.preview();
+                        let minute = self.next_minute;
+                        self.tick(minute);
+                        if minute {
+                            keyboard::renew();
+                            mouse::renew();
+                            // In case the studio closed without saying so.
+                            self.preview();
+                        }
                     }
                     TIMER_LOCK => apps::lock_front(),
                     TIMER_BACK if !self.launcher.open && self.returns > 0 => {
@@ -888,10 +945,7 @@ impl App {
                 if let Some(Zone::Tray(id)) = b.zone_at(x, y) {
                     match msg {
                         WM_RBUTTONDOWN => {}
-                        WM_RBUTTONUP => {
-                            let top = b.top();
-                            self.tray_menu(id, Some((hwnd, top)));
-                        }
+                        WM_RBUTTONUP => self.tray_menu(id, false),
                         _ => tray_click(id, msg),
                     }
                     return;
@@ -956,26 +1010,7 @@ impl App {
             _ => Ok(None),
         };
         match chosen {
-            Ok(Some(action)) if self.menu_on_card => {
-                match action {
-                    Action::TrayOptions(id) => {
-                        self.back_to_card();
-                        self.app_menu = tray::AppMenu::expect(id);
-                        let timer = flyout::TIMER_APP_MENU;
-                        unsafe { SetTimer(Some(self.flyout.hwnd), timer, tray::AppMenu::CHECK_MS, None) };
-                    }
-                    Action::TrayShow(..) => {}
-                    _ => self.close_card(),
-                }
-                let stays = matches!(action, Action::TrayShow(..));
-                self.menu_action(action);
-                if stays {
-                    self.back_to_card();
-                }
-            }
             Ok(Some(action)) => self.menu_action(action),
-            // Closed with Esc.
-            Ok(None) if self.menu_on_card && !self.menu.open => self.back_to_card(),
             Ok(None) => {}
             Err(e) => report(Err(e)),
         }
@@ -989,10 +1024,8 @@ impl App {
             action,
             Action::Close(_)
                 | Action::End(_)
-                | Action::EndProcess(_)
                 | Action::Pin(_)
                 | Action::Unpin(_)
-                | Action::TrayShow(..)
         );
         match action {
             Action::NewFolder => create_item(|dir| desktop::new_folder(dir, win::tr("Nueva carpeta", "New folder"))),
@@ -1045,32 +1078,6 @@ impl App {
             Action::TaskManager => launcher::open("taskmgr.exe".into()),
             Action::RestoreWindows => self.command(Command::Restore),
             Action::Power(c) => self.command(c),
-            Action::TrayOpen(id) => match tray::owner(id) {
-                // Opening a program again brings its window forward.
-                Some((_, exe)) if !in_windows_folder(&exe) => {
-                    let listed = self.launcher.find(&exe);
-                    launcher::open(listed.unwrap_or(exe));
-                }
-                _ => {
-                    for b in [tray::Button::LeftDown, tray::Button::LeftUp, tray::Button::LeftDouble, tray::Button::LeftUp] {
-                        tray::click(id, b, at);
-                    }
-                }
-            },
-            Action::TrayShow(exe, on_bar) => {
-                self.change_config(|c| c.tray.set(&exe, on_bar));
-                self.shared.status.update_tray(&self.shared.gfx, &self.shared.config.tray);
-                self.status_changed();
-            }
-            Action::TrayOptions(id) => {
-                tray::click(id, tray::Button::RightDown, at);
-                tray::click(id, tray::Button::RightUp, at);
-            }
-            Action::EndProcess(pid) => {
-                if !apps::end_process(pid) {
-                    log::write("could not end a background program, it may be running as administrator");
-                }
-            }
         }
     }
 
@@ -1095,7 +1102,7 @@ impl App {
                 if let Some(id) = f.icon_at(s, x, y) {
                     match msg {
                         WM_RBUTTONDOWN => {}
-                        WM_RBUTTONUP => self.tray_menu(id, None),
+                        WM_RBUTTONUP => self.tray_menu(id, true),
                         _ => tray_click(id, msg),
                     }
                     if msg == WM_LBUTTONUP {
@@ -1108,6 +1115,13 @@ impl App {
                     WM_LBUTTONUP => {
                         let page = match f.click(s, x, y) {
                             Some(Hit::Mixer) => return self.toggle_mixer(),
+                            Some(Hit::Bluetooth(on)) => {
+                                if let Some(b) = &s.status.bluetooth {
+                                    b.turn(on);
+                                }
+                                return;
+                            }
+                            Some(Hit::BluetoothSettings) => "ms-settings:bluetooth",
                             Some(Hit::Connect(profile)) => return s.status.network_monitor.connect(profile),
                             Some(Hit::SoundSettings) => "ms-settings:sound",
                             Some(Hit::NetworkSettings) => "ms-settings:network-status",
@@ -1135,6 +1149,11 @@ impl App {
             WM_TIMER if wp.0 == flyout::TIMER_APP_MENU => self.check_app_menu(),
             WM_TIMER if wp.0 == flyout::TIMER_REFRESH => match f.open {
                 Some(Card::Network) => s.status.network_monitor.look_around(false),
+                Some(Card::Bluetooth) => {
+                    if let Some(b) = &s.status.bluetooth {
+                        b.refresh();
+                    }
+                }
                 Some(Card::Volume) if f.mixer_open() => self.fill_mixer(),
                 _ => {
                     let _ = unsafe { KillTimer(Some(f.hwnd), wp.0) };
@@ -1150,12 +1169,6 @@ impl App {
         }
         let _ = lp;
     }
-}
-
-/// Parts of Windows itself, which are neither opened nor ended like the rest.
-fn in_windows_folder(exe: &str) -> bool {
-    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".into()).to_lowercase();
-    exe.to_lowercase().starts_with(&format!("{windows}\\"))
 }
 
 /// Off the main thread: a desktop on OneDrive or a network can be slow.
@@ -1250,7 +1263,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         msg,
         WM_KEYDOWN | WM_CHAR | WM_HOTKEY | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CLOSE | WM_TIMER
             | WM_DISPLAYCHANGE | MSG_LAUNCHER | MSG_REPLY | MSG_APPBAR | MSG_DEACTIVATED | MSG_WINDOWS
-            | MSG_AUDIO | MSG_NETWORK | MSG_TRAY | MSG_RELOAD | MSG_MENU | MSG_START | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL
+            | MSG_AUDIO | MSG_NETWORK | MSG_TRAY | MSG_RELOAD | MSG_MENU | MSG_START | MSG_BLUETOOTH | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL
     ) || (msg != 0 && msg == TASKBAR_CREATED.get());
     if ours {
         let busy = APP.with(|a| match a.try_borrow_mut() {
@@ -1269,4 +1282,74 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         return LRESULT(0);
     }
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shows a bar and the Bluetooth card for some seconds on the last display,
+    /// without taking the focus, with the settings file in `ONYX_LOOKS`:
+    /// `cargo test -- --ignored shows_the_looks`
+    #[test]
+    #[ignore]
+    fn shows_the_looks() {
+        unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        let text = std::fs::read_to_string(std::env::var("ONYX_LOOKS").unwrap()).unwrap();
+        let config = Config::parse(&text).unwrap();
+        unsafe {
+            use windows::Win32::UI::HiDpi::*;
+            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            win::register(Some(plain)).unwrap();
+            let control = win::create(w!("Onyx looks"), WS_EX_TOOLWINDOW, RECT::default()).unwrap();
+            lang::choose(config.language);
+            let mut s = Shared {
+                gfx: Gfx::new().unwrap(),
+                config,
+                loader: Loader::new(control, MSG_REPLY, ICON_PX),
+                status: Status::new(control, MSG_AUDIO, MSG_NETWORK),
+                icons: HashMap::new(),
+                wanted: RefCell::default(),
+            };
+            s.dress();
+            s.status.configure(&s.config.status, control, MSG_BLUETOOTH);
+            let m = monitors::all().into_iter().min_by_key(|m| m.primary).unwrap();
+            // Nothing else on that display has to move.
+            let rule = shell_core::config::BarRule { auto_hide: true, ..s.config.secondary.clone() };
+            let (rect, scale) = (m.rect, m.scale);
+            for p in &s.config.pin {
+                s.want_icon(&p.key, vec![p.target.clone(), p.key.clone()]);
+            }
+            let mut bar = Bar::new(&s, m, rule, MSG_APPBAR).unwrap();
+            bar.update(&s, &apps::all(), HWND::default()).unwrap();
+            bar.set_preview(&s, true).unwrap();
+            let mut card = Flyout::new(&s).unwrap();
+            let start = std::time::Instant::now();
+            let mut last = u64::MAX;
+            while start.elapsed().as_secs() < 5 {
+                let mut msg = MSG::default();
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&msg);
+                }
+                while let Ok(Reply::Icon { key, size, pixels }) = s.loader.rx.try_recv() {
+                    let bmp = (!pixels.is_empty()).then(|| s.gfx.bitmap(&pixels, size, size).unwrap());
+                    s.icons.insert(key, bmp);
+                    bar.draw_icons(&s).unwrap();
+                }
+                let second = start.elapsed().as_secs();
+                if second != last {
+                    last = second;
+                    bar.update_status(&s).unwrap();
+                    bar.tick(&s, false).unwrap();
+                    card.set_bluetooth(bluetooth::state());
+                    let x = rect.right - (190.0 * scale) as i32;
+                    card.show_quietly(&s, Card::Bluetooth, x, bar.top(), rect, scale).unwrap();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+    }
 }

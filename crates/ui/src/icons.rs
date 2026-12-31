@@ -5,12 +5,17 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use windows::{
     core::{Result, HSTRING, PWSTR},
     Win32::{
-        Foundation::{HWND, LPARAM, SIZE, WPARAM},
-        Graphics::Gdi::*,
-        System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED},
+        Foundation::{GENERIC_READ, HWND, LPARAM, SIZE, WPARAM},
+        Graphics::{Gdi::*, Imaging::*},
+        System::Com::{
+            CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+        },
         UI::{Shell::*, WindowsAndMessaging::PostMessageW},
     },
 };
+
+/// Enough for the biggest bar on a display at 150 %.
+const PICTURE_PX: u32 = 128;
 
 pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
 
@@ -24,6 +29,8 @@ pub struct App {
 pub enum Request {
     /// Tries each shell path in order; answers under `key`.
     Icon { key: String, sources: Vec<String> },
+    /// A picture file; also answers with an icon.
+    Picture { key: String, path: String },
     Apps,
 }
 
@@ -53,6 +60,9 @@ impl Loader {
                         size,
                         pixels: sources.iter().find_map(|s| icon(s, size).ok()).unwrap_or_default(),
                     },
+                    Request::Picture { key, path } => {
+                        Reply::Icon { key, size: PICTURE_PX, pixels: picture(&path, PICTURE_PX).unwrap_or_default() }
+                    }
                     Request::Apps => Reply::Apps(apps().unwrap_or_default()),
                 };
                 if replies.send(reply).is_err() {
@@ -102,6 +112,45 @@ fn icon(source: &str, size: u32) -> Result<Vec<u8>> {
     }
 }
 
+/// Fits the picture in a square without stretching it.
+fn picture(path: &str, size: u32) -> Result<Vec<u8>> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let file = wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        // An .ico holds several sizes.
+        let mut best = (file.GetFrame(0)?, 0);
+        for i in 0..file.GetFrameCount()?.min(32) {
+            let frame = file.GetFrame(i)?;
+            let (mut w, mut h) = (0, 0);
+            frame.GetSize(&mut w, &mut h)?;
+            if w > best.1 {
+                best = (frame, w);
+            }
+        }
+        let (mut w, mut h) = (0, 0);
+        best.0.GetSize(&mut w, &mut h)?;
+        let k = size as f32 / w.max(h).max(1) as f32;
+        let fit = |v: u32| ((v as f32 * k).round() as u32).clamp(1, size);
+        let (w, h) = (fit(w), fit(h));
+
+        let bgra = wic.CreateFormatConverter()?;
+        let format = &GUID_WICPixelFormat32bppPBGRA;
+        bgra.Initialize(&best.0, format, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        let small = wic.CreateBitmapScaler()?;
+        small.Initialize(&bgra, w, h, WICBitmapInterpolationModeFant)?;
+        let mut tight = vec![0u8; (w * h * 4) as usize];
+        small.CopyPixels(std::ptr::null(), w * 4, &mut tight)?;
+
+        let mut out = vec![0u8; (size * size * 4) as usize];
+        let (left, top) = ((size - w) / 2, (size - h) / 2);
+        for (y, row) in tight.chunks((w * 4) as usize).enumerate() {
+            let at = (((top + y as u32) * size + left) * 4) as usize;
+            out[at..at + row.len()].copy_from_slice(row);
+        }
+        Ok(out)
+    }
+}
+
 fn take(s: PWSTR) -> Option<String> {
     unsafe {
         let out = s.to_string().ok();
@@ -130,5 +179,26 @@ fn apps() -> Result<Vec<App>> {
         }
         out.sort_by_key(|a| a.name.to_lowercase());
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_fit_without_stretching() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        // 2 by 1 pixels, red, as a 24-bit .bmp
+        let mut bmp = b"BM\x3e\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x02\0\0\0\x01\0\0\0\x01\0\x18\0".to_vec();
+        bmp.resize(54, 0);
+        bmp.extend([0, 0, 255, 0, 0, 255, 0, 0]);
+        let path = std::env::temp_dir().join(format!("onyx-{}.bmp", std::process::id()));
+        std::fs::write(&path, bmp).unwrap();
+        let out = picture(path.to_str().unwrap(), 8).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let pixel = |x: usize, y: usize| &out[(y * 8 + x) * 4..][..4];
+        assert_eq!((pixel(0, 0), pixel(0, 4), pixel(7, 7)), (&[0u8; 4][..], &[0, 0, 255, 255][..], &[0u8; 4][..]));
+        assert!(picture("C:\\nope.png", 8).is_err());
     }
 }

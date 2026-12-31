@@ -1,7 +1,10 @@
-import { AboutSlint, ScrollView } from "std-widgets.slint";
-import { Cfg, Ink, MonitorInfo, Preset, Label, Hint, Glyph, Card, Toggle, Row, Slider, Segmented, Action, Preview } from "widgets.slint";
+import { AboutSlint, ListView, ScrollView } from "std-widgets.slint";
+import {
+    Cfg, Ink, MonitorInfo, Preset, TrayApp, Label, Hint, Glyph, Card, Toggle, Row, Slider, Segmented, Action, Preview, Field, Tile,
+    ColorCard, StartIcon,
+} from "widgets.slint";
 
-export { Cfg, MonitorInfo, Preset }
+export { Cfg, MonitorInfo, Preset, TrayApp }
 
 component NavItem inherits Rectangle {
     in property <string> icon;
@@ -61,7 +64,7 @@ component PresetCard inherits Rectangle {
             border-radius: min(root.preset.radius * 0.6px, 16px);
             border-width: 1px;
             border-color: #ffffff24;
-            background: root.preset.glass ? black.with-alpha(root.preset.tint) : black;
+            background: root.preset.glass ? root.preset.background.with-alpha(root.preset.tint) : root.preset.background;
             HorizontalLayout {
                 alignment: center;
                 spacing: 9px;
@@ -71,7 +74,7 @@ component PresetCard inherits Rectangle {
                         width: 15px;
                         height: 15px;
                         border-radius: 4px;
-                        background: i == 0 ? root.preset.accent : #ffffffb0;
+                        background: i == 0 ? root.preset.accent : (Cfg.light(root.preset.background) ? #000000a0 : #ffffffb0);
                     }
                 }
             }
@@ -126,6 +129,7 @@ export component Studio inherits Window {
     default-font-size: 14px;
 
     in-out property <int> page: 0;
+    property <bool> fonts-open;
 
     HorizontalLayout {
         Rectangle {
@@ -159,6 +163,8 @@ export component Studio inherits Window {
                 }
                 NavItem { icon: "\u{e790}"; text: Cfg.t("Temas", "Themes"); selected: root.page == 0; clicked => { root.page = 0; } }
                 NavItem { icon: "\u{e771}"; text: Cfg.t("Aspecto", "Appearance"); selected: root.page == 1; clicked => { root.page = 1; } }
+                NavItem { icon: "\u{e80a}"; text: Cfg.t("Iconos", "Icons"); selected: root.page == 7; clicked => { root.page = 7; } }
+                NavItem { icon: "\u{e823}"; text: Cfg.t("Reloj", "Clock"); selected: root.page == 8; clicked => { root.page = 8; } }
                 NavItem { icon: "\u{e7f4}"; text: Cfg.t("Monitores", "Displays"); selected: root.page == 2; clicked => { root.page = 2; } }
                 NavItem { icon: "\u{e945}"; text: Cfg.t("Comportamiento", "Behavior"); selected: root.page == 3; clicked => { root.page = 3; } }
                 NavItem { icon: "\u{e7fc}"; text: Cfg.t("Juegos", "Games"); selected: root.page == 6; clicked => { root.page = 6; } }
@@ -222,13 +228,16 @@ export component Studio inherits Window {
                             width: 100%;
                             property <Preset> p: Cfg.presets[row * 3 + col];
                             preset: self.p;
-                            selected: Cfg.glass == self.p.glass && Cfg.hex == self.p.hex && abs(Cfg.radius - self.p.radius) < 0.5 && (!self.p.glass || abs(Cfg.tint - self.p.tint) < 0.01);
+                            selected: Cfg.glass == self.p.glass && Cfg.hex == self.p.hex && Cfg.paper-hex == self.p.background-hex && abs(Cfg.radius - self.p.radius) < 0.5 && (!self.p.glass || abs(Cfg.tint - self.p.tint) < 0.01);
                             clicked => {
                                 Cfg.glass = self.p.glass;
                                 Cfg.tint = self.p.tint;
                                 Cfg.radius = self.p.radius;
                                 Cfg.accent = self.p.accent;
                                 Cfg.hex = self.p.hex;
+                                Cfg.paper = self.p.background;
+                                Cfg.paper-hex = self.p.background-hex;
+                                Cfg.ink-auto = true;
                                 Cfg.edited();
                             }
                         }
@@ -241,11 +250,11 @@ export component Studio inherits Window {
                 Card {
                     Row {
                         title: Cfg.t("Efecto cristal", "Glass effect");
-                        hint: Cfg.t("Apagado pinta negro puro, lo mejor para pantallas OLED.", "Off paints pure black, best for OLED displays.");
+                        hint: Cfg.t("Apagado pinta un color liso. El negro es lo mejor para pantallas OLED.", "Off paints a plain color. Black is best for OLED displays.");
                         Toggle { on <=> Cfg.glass; toggled => { Cfg.edited(); } }
                     }
                     if Cfg.glass: Row {
-                        title: Cfg.t("Oscuridad del cristal", "Glass darkness");
+                        title: Cfg.t("Intensidad del color", "Color strength");
                         Slider { value <=> Cfg.tint; maximum: 1; step: 0.01; shown: self.value * 100; suffix: " %"; edited => { Cfg.edited(); } }
                     }
                     Row {
@@ -253,59 +262,231 @@ export component Studio inherits Window {
                         hint: Cfg.t("Se nota en el dock flotante.", "Visible on the floating dock.");
                         Slider { value <=> Cfg.radius; maximum: 40; edited => { Cfg.edited(); } }
                     }
+                    Row {
+                        title: Cfg.t("Línea del borde", "Border line");
+                        Slider { value <=> Cfg.border; maximum: 1; step: 0.01; shown: self.value * 100; suffix: " %"; edited => { Cfg.edited(); } }
+                    }
+                }
+                ColorCard {
+                    title: Cfg.t("Color de acento", "Accent color");
+                    hint: Cfg.t("Marca la app en uso, el botón de inicio y los controles.", "Marks the app in use, the start button and the controls.");
+                    hex <=> Cfg.hex;
+                    value <=> Cfg.accent;
+                    swatches: [
+                        #a78bfa, #8b5cf6, #6366f1, #0a84ff, #38bdf8, #22d3ee, #2dd4bf, #34d399, #22c55e, #a3e635, #facc15, #fbbf24,
+                        #fb923c, #f97316, #ef4444, #fb7185, #f43f5e, #f472b6, #ec4899, #e879f9, #d6b48a, #94a3b8, #f5f5f5, #6b7280,
+                    ];
+                    edited => { Cfg.edited(); }
+                }
+                ColorCard {
+                    title: Cfg.t("Color de la barra", "Bar color");
+                    hint: Cfg.t("También el de los menús, los paneles y el lanzador.", "Also for the menus, the cards and the launcher.");
+                    hex <=> Cfg.paper-hex;
+                    value <=> Cfg.paper;
+                    swatches: [
+                        #000000, #111114, #1c1c22, #1e293b, #0b1f3a, #0f2f4f, #06302b, #14301b, #2d2006, #3a1408, #3b0d1a, #2a0f3d,
+                        #3b4252, #282a36, #4c1d95, #1d4ed8, #0f766e, #15803d, #b45309, #be123c, #e5e7eb, #f5f5f7, #fde8ef, #fdf6e3,
+                    ];
+                    edited => { Cfg.edited(); }
                 }
                 Card {
                     Row {
-                        title: Cfg.t("Color de acento", "Accent color");
-                        Rectangle {
-                            width: 116px;
-                            height: 34px;
-                            border-radius: 10px;
-                            background: #ffffff10;
-                            border-width: input.has-focus ? 1px : 0px;
-                            border-color: Cfg.accent;
-                            input := TextInput {
-                                x: 12px;
-                                width: parent.width - 24px;
-                                height: 100%;
-                                vertical-alignment: center;
-                                color: Ink.text;
-                                text <=> Cfg.hex;
-                                single-line: true;
-                                accessible-label: Cfg.t("Color de acento", "Accent color");
-                                edited => { Cfg.hex-typed(self.text); }
+                        title: Cfg.t("Color del texto automático", "Automatic text color");
+                        hint: Cfg.t("Blanco o negro, lo que mejor se lea sobre la barra.", "White or black, whichever reads better on the bar.");
+                        Toggle { on <=> Cfg.ink-auto; toggled => { Cfg.edited(); } }
+                    }
+                }
+                if !Cfg.ink-auto: ColorCard {
+                    title: Cfg.t("Color del texto y los símbolos", "Color of texts and symbols");
+                    hex <=> Cfg.ink-hex;
+                    value <=> Cfg.ink-chosen;
+                    swatches: [#ffffff, #e5e7eb, #cbd5e1, #fde68a, #bbf7d0, #bae6fd, #ddd6fe, #fbcfe8, #fecaca, #6b7280, #1f2937, #000000];
+                    edited => { Cfg.edited(); }
+                }
+                Card {
+                    Row {
+                        title: Cfg.t("Tipografía", "Font");
+                        hint: Cfg.t("La de la barra, los menús y el lanzador. De fábrica, la de Windows 11.", "For the bar, the menus and the launcher. The Windows 11 one by default.");
+                        HorizontalLayout {
+                            spacing: 10px;
+                            if Cfg.font != "": Action {
+                                text: Cfg.t("La de fábrica", "Default");
+                                clicked => { Cfg.font = ""; Cfg.edited(); }
+                            }
+                            Action {
+                                text: root.fonts-open ? Cfg.t("Cerrar", "Close") : (Cfg.font == "" ? Cfg.t("Elegir", "Choose") : Cfg.font);
+                                clicked => { root.fonts-open = !root.fonts-open; }
                             }
                         }
                     }
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: 12px;
-                        for s in [
-                            { hex: "#a78bfa", color: #a78bfa }, { hex: "#0a84ff", color: #0a84ff }, { hex: "#22d3ee", color: #22d3ee },
-                            { hex: "#34d399", color: #34d399 }, { hex: "#a3e635", color: #a3e635 }, { hex: "#fbbf24", color: #fbbf24 },
-                            { hex: "#fb923c", color: #fb923c }, { hex: "#fb7185", color: #fb7185 }, { hex: "#f472b6", color: #f472b6 },
-                            { hex: "#f5f5f5", color: #f5f5f5 },
-                        ]: Rectangle {
-                            width: 34px;
-                            height: 34px;
-                            border-radius: 17px;
-                            border-width: Cfg.hex == s.hex ? 2px : 0px;
-                            border-color: Ink.text;
-                            Rectangle {
-                                width: 26px;
-                                height: 26px;
-                                border-radius: 13px;
-                                background: s.color;
+                    if root.fonts-open: ListView {
+                        height: 300px;
+                        for name in Cfg.fonts: Rectangle {
+                            height: 38px;
+                            border-radius: 9px;
+                            background: Cfg.font == name ? Cfg.accent.with-alpha(0.25) : (over.has-hover ? Ink.hover : transparent);
+                            Label {
+                                x: 12px;
+                                width: parent.width * 0.5;
+                                height: 100%;
+                                text: name;
+                                overflow: elide;
                             }
-                            TouchArea {
+                            Label {
+                                x: parent.width * 0.5 + 12px;
+                                width: parent.width * 0.5 - 36px;
+                                height: 100%;
+                                text: Cfg.time-now + "  Onyx";
+                                font-family: name;
+                                font-size: 16px;
+                                color: Ink.dim;
+                                overflow: elide;
+                            }
+                            over := TouchArea {
                                 mouse-cursor: pointer;
-                                clicked => {
-                                    Cfg.hex = s.hex;
-                                    Cfg.accent = s.color;
+                                clicked => { Cfg.font = name; Cfg.edited(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if root.page == 7: Page {
+                title: Cfg.t("Iconos", "Icons");
+                Card {
+                    Row {
+                        title: Cfg.t("Botón de inicio", "Start button");
+                        hint: Cfg.t("El que abre el lanzador.", "The one that opens the launcher.");
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        for kind in 8: Tile {
+                            height: 68px;
+                            selected: Cfg.start-icon == kind;
+                            label: Cfg.t("Icono ", "Icon ") + (kind + 1);
+                            clicked => {
+                                if (kind == 7 && Cfg.start-image == "") {
+                                    Cfg.choose-start-image();
+                                } else {
+                                    Cfg.start-icon = kind;
                                     Cfg.edited();
                                 }
                             }
+                            if kind != 7 || Cfg.start-image != "": StartIcon { kind: kind; size: 34px; ink: Ink.text; }
+                            if kind == 7 && Cfg.start-image == "": Glyph { text: "\u{e710}"; font-size: 18px; color: Ink.dim; }
                         }
+                    }
+                    Row {
+                        title: Cfg.t("Tu propia imagen", "Your own picture");
+                        hint: Cfg.start-image == "" ? Cfg.t("PNG, JPG o ICO. Mejor cuadrada y con fondo transparente.", "PNG, JPG or ICO. Best if square with a transparent background.") : Cfg.start-image;
+                        Action { text: Cfg.t("Elegir imagen", "Choose a picture"); clicked => { Cfg.choose-start-image(); } }
+                    }
+                }
+                Card {
+                    Row {
+                        title: Cfg.t("Junto al reloj", "Next to the clock");
+                        hint: Cfg.t("Enciende los que quieras tener a mano.", "Turn on the ones you want at hand.");
+                    }
+                    Row { title: Cfg.t("Red", "Network"); Toggle { on <=> Cfg.show-network; toggled => { Cfg.edited(); } } }
+                    Row { title: Cfg.t("Volumen", "Volume"); Toggle { on <=> Cfg.show-volume; toggled => { Cfg.edited(); } } }
+                    Row {
+                        title: "Bluetooth";
+                        hint: Cfg.t("Encenderlo, apagarlo y ver tus dispositivos.", "Turn it on or off and see your devices.");
+                        Toggle { on <=> Cfg.show-bluetooth; toggled => { Cfg.edited(); } }
+                    }
+                    Row { title: Cfg.t("Ajustes de Windows", "Windows settings"); Toggle { on <=> Cfg.show-settings; toggled => { Cfg.edited(); } } }
+                    Row { title: Cfg.t("Notificaciones", "Notifications"); Toggle { on <=> Cfg.show-notifications; toggled => { Cfg.edited(); } } }
+                    Row { title: Cfg.t("Recortar pantalla", "Screenshot"); Toggle { on <=> Cfg.show-screenshot; toggled => { Cfg.edited(); } } }
+                    Row { title: Cfg.t("Administrador de tareas", "Task Manager"); Toggle { on <=> Cfg.show-tasks; toggled => { Cfg.edited(); } } }
+                    Row { title: Cfg.t("Apagar o reiniciar", "Shut down or restart"); Toggle { on <=> Cfg.show-power; toggled => { Cfg.edited(); } } }
+                    Row {
+                        title: Cfg.t("Batería", "Battery");
+                        hint: Cfg.t("Solo aparece en portátiles.", "Only shows up on laptops.");
+                        Toggle { on <=> Cfg.show-battery; toggled => { Cfg.edited(); } }
+                    }
+                }
+                if Cfg.tray-apps.length > 0: Card {
+                    Row {
+                        title: Cfg.t("Apps en segundo plano", "Background apps");
+                        hint: Cfg.t("Las encendidas están siempre en la barra; las demás, tras la flecha.", "The ones turned on are always on the bar; the rest, behind the arrow.");
+                    }
+                    for app[i] in Cfg.tray-apps: Row {
+                        title: app.name;
+                        Toggle { on: app.on; toggled(on) => { Cfg.tray-changed(i, on); } }
+                    }
+                }
+            }
+
+            if root.page == 8: Page {
+                title: Cfg.t("Reloj", "Clock");
+                Card {
+                    Row { title: Cfg.t("Mostrar la hora", "Show the time"); Toggle { on <=> Cfg.clock-time; toggled => { Cfg.edited(); } } }
+                    if Cfg.clock-time: Row {
+                        title: Cfg.t("Segundos", "Seconds");
+                        hint: Cfg.t("La barra se actualiza cada segundo, así que gasta un poco más.", "The bar updates every second, so it uses a little more.");
+                        Toggle { on <=> Cfg.clock-seconds; toggled => { Cfg.edited(); } }
+                    }
+                    if Cfg.clock-time: Row {
+                        title: Cfg.t("Formato", "Format");
+                        Segmented {
+                            options: [Cfg.t("24 horas", "24 hours"), "AM / PM"];
+                            current: Cfg.clock-12 ? 1 : 0;
+                            picked(i) => { Cfg.clock-12 = i == 1; Cfg.edited(); }
+                        }
+                    }
+                    if Cfg.clock-time: Row {
+                        title: Cfg.t("Hora con el color de acento", "Time in the accent color");
+                        Toggle { on <=> Cfg.clock-accent; toggled => { Cfg.edited(); } }
+                    }
+                }
+                Card {
+                    Row { title: Cfg.t("Fecha", "Date"); }
+                    for row in Math.ceil(Cfg.date-patterns.length / 4): HorizontalLayout {
+                        spacing: 10px;
+                        for col in 4: slot := Rectangle {
+                            horizontal-stretch: 1;
+                            height: 40px;
+                            property <int> n: row * 4 + col;
+                            if self.n < Cfg.date-patterns.length: Tile {
+                                width: 100%;
+                                height: 100%;
+                                selected: Cfg.clock-date == Cfg.date-patterns[slot.n];
+                                label: Cfg.date-samples[slot.n];
+                                clicked => {
+                                    Cfg.clock-date = Cfg.date-patterns[slot.n];
+                                    Cfg.edited();
+                                }
+                                Label {
+                                    x: 6px;
+                                    width: parent.width - 12px;
+                                    height: 100%;
+                                    text: Cfg.date-samples[slot.n];
+                                    font-size: 13px;
+                                    horizontal-alignment: center;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                    Row {
+                        title: Cfg.t("A tu manera", "Your own way");
+                        hint: Cfg.t("d es el día, M el mes y yyyy el año. Con más letras sale el nombre: ddd, MMMM. El texto va entre comillas simples.", "d is the day, M the month and yyyy the year. More letters give the name: ddd, MMMM. Text goes in single quotes.");
+                        Field {
+                            width: 200px;
+                            label: Cfg.t("Fecha", "Date");
+                            text <=> Cfg.clock-date;
+                            edited => { Cfg.edited(); }
+                        }
+                    }
+                }
+                Card {
+                    if Cfg.clock-time && Cfg.date-now != "": Row {
+                        title: Cfg.t("Fecha y hora en una línea", "Date and time on one line");
+                        Toggle { on <=> Cfg.clock-line; toggled => { Cfg.edited(); } }
+                    }
+                    Row {
+                        title: Cfg.t("Tamaño", "Size");
+                        Slider { value <=> Cfg.clock-size; minimum: 9; maximum: 24; step: 0.5; shown: self.value / 13.5 * 100; suffix: " %"; edited => { Cfg.edited(); } }
                     }
                 }
             }
@@ -379,6 +560,10 @@ export component Studio inherits Window {
                     Row {
                         title: Cfg.t("Tamaño de los iconos", "Icon size");
                         Slider { value <=> Cfg.icon; minimum: 16; maximum: Cfg.height - 10; suffix: " px"; edited => { Cfg.edited(); } }
+                    }
+                    Row {
+                        title: Cfg.t("Espacio entre apps", "Space between apps");
+                        Slider { value <=> Cfg.spacing; minimum: 2; maximum: 48; suffix: " px"; edited => { Cfg.edited(); } }
                     }
                     if Cfg.auto-hide: Row {
                         title: Cfg.t("Tardar en aparecer", "Delay before showing");

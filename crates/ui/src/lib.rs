@@ -7,7 +7,7 @@ pub mod icons;
 pub mod shape;
 
 use windows::{
-    core::{h, w, Interface, Result},
+    core::{h, w, Interface, Result, HSTRING, PCWSTR},
     Foundation::{Size, TimeSpan},
     Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat},
     System::DispatcherQueueController,
@@ -82,6 +82,12 @@ pub struct Gfx {
     dwrite: IDWriteFactory,
     /// Multiplies animation durations; 0 applies changes at once.
     pub time_scale: f32,
+    /// Font family of every text; empty for the one of Windows 11.
+    pub font: HSTRING,
+    /// Colors are written as if everything were white over black. These are
+    /// what white and black turn into, with the same transparency.
+    pub ink: (f32, f32, f32),
+    pub paper: (f32, f32, f32),
     _queue: DispatcherQueueController,
 }
 
@@ -113,7 +119,17 @@ impl Gfx {
             let d2d = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let device = compositor.cast::<ICompositorInterop>()?.CreateGraphicsDevice(&d2d_device)?;
             let dwrite = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            Ok(Self { compositor, device, d2d, dwrite, time_scale: 1.0, _queue: queue })
+            Ok(Self {
+                compositor,
+                device,
+                d2d,
+                dwrite,
+                time_scale: 1.0,
+                font: HSTRING::new(),
+                ink: (1.0, 1.0, 1.0),
+                paper: (0.0, 0.0, 0.0),
+                _queue: queue,
+            })
         }
     }
 
@@ -145,7 +161,17 @@ impl Gfx {
         Ok(v)
     }
 
-    fn color_brush(&self, (r, g, b, a): Rgba) -> Result<CompositionColorBrush> {
+    fn themed(&self, (r, g, b, a): Rgba) -> Rgba {
+        let (r, g, b) = match (r, g, b) {
+            (1.0, 1.0, 1.0) => self.ink,
+            (0.0, 0.0, 0.0) => self.paper,
+            other => other,
+        };
+        (r, g, b, a)
+    }
+
+    fn color_brush(&self, color: Rgba) -> Result<CompositionColorBrush> {
+        let (r, g, b, a) = self.themed(color);
         let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
         self.compositor.CreateColorBrushWithColor(Color { A: c(a), R: c(r), G: c(g), B: c(b) })
     }
@@ -184,7 +210,7 @@ impl Gfx {
             });
             ctx.Clear(Some(&D2D1_COLOR_F::default()));
             ctx.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-            let drawn = f(&Canvas { ctx: &ctx, dwrite: &self.dwrite });
+            let drawn = f(&Canvas { ctx: &ctx, gfx: self });
             target.EndDraw()?;
             drawn
         }
@@ -210,12 +236,18 @@ impl Gfx {
     pub fn text_width(&self, text: &str, font: Font) -> f32 {
         let run = || unsafe {
             let utf16: Vec<u16> = text.encode_utf16().collect();
-            let layout = self.dwrite.CreateTextLayout(&utf16, &format(&self.dwrite, font)?, 10_000.0, 100.0)?;
+            let layout = self.dwrite.CreateTextLayout(&utf16, &self.format(font)?, 10_000.0, 100.0)?;
             let mut m = DWRITE_TEXT_METRICS::default();
             layout.GetMetrics(&mut m)?;
             Result::Ok(m.widthIncludingTrailingWhitespace)
         };
         run().unwrap_or(0.0)
+    }
+
+    fn format(&self, font: Font) -> Result<IDWriteTextFormat> {
+        let own = PCWSTR(self.font.as_ptr());
+        let family = if self.font.is_empty() { w!("Segoe UI Variable Text") } else { own };
+        unsafe { format_in(&self.dwrite, family, font) }
     }
 
     /// Scales a delay that has to match an animation.
@@ -322,9 +354,6 @@ unsafe fn d3d_device(kind: D3D_DRIVER_TYPE) -> Result<ID3D11Device> {
     Ok(device.expect("D3D11CreateDevice succeeded"))
 }
 
-unsafe fn format(dwrite: &IDWriteFactory, font: Font) -> Result<IDWriteTextFormat> {
-    unsafe { format_in(dwrite, w!("Segoe UI Variable Text"), font) }
-}
 
 unsafe fn format_in(dwrite: &IDWriteFactory, family: windows::core::PCWSTR, font: Font) -> Result<IDWriteTextFormat> {
     unsafe {
@@ -356,11 +385,12 @@ unsafe fn format_in(dwrite: &IDWriteFactory, family: windows::core::PCWSTR, font
 /// Immediate drawing in 96-dpi units.
 pub struct Canvas<'a> {
     ctx: &'a ID2D1DeviceContext,
-    dwrite: &'a IDWriteFactory,
+    gfx: &'a Gfx,
 }
 
 impl Canvas<'_> {
-    fn brush(&self, (r, g, b, a): Rgba) -> Result<ID2D1SolidColorBrush> {
+    fn brush(&self, color: Rgba) -> Result<ID2D1SolidColorBrush> {
+        let (r, g, b, a) = self.gfx.themed(color);
         unsafe { self.ctx.CreateSolidColorBrush(&D2D1_COLOR_F { r, g, b, a }, None) }
     }
 
@@ -378,6 +408,15 @@ impl Canvas<'_> {
         Ok(())
     }
 
+    /// Circle line of `width`, inside `r`.
+    pub fn ring(&self, r: Rect, width: f32, color: Rgba) -> Result<()> {
+        let radius = (r.w - width) / 2.0;
+        let center = Vector2 { X: r.x + r.w / 2.0, Y: r.y + r.h / 2.0 };
+        let ellipse = D2D1_ELLIPSE { point: center, radiusX: radius, radiusY: radius };
+        unsafe { self.ctx.DrawEllipse(&ellipse, &self.brush(color)?, width, None) };
+        Ok(())
+    }
+
     pub fn image(&self, bmp: &Bitmap, r: Rect) {
         unsafe {
             self.ctx.DrawBitmap(bmp, Some(&r.d2d()), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None)
@@ -385,12 +424,12 @@ impl Canvas<'_> {
     }
 
     pub fn text(&self, text: &str, r: Rect, font: Font, color: Rgba) -> Result<()> {
-        self.draw_text(text, unsafe { format(self.dwrite, font)? }, r, color)
+        self.draw_text(text, self.gfx.format(font)?, r, color)
     }
 
     /// A character of the Windows 11 icon font.
     pub fn symbol(&self, c: char, r: Rect, font: Font, color: Rgba) -> Result<()> {
-        let format = unsafe { format_in(self.dwrite, w!("Segoe Fluent Icons"), font)? };
+        let format = unsafe { format_in(&self.gfx.dwrite, w!("Segoe Fluent Icons"), font)? };
         self.draw_text(c.encode_utf8(&mut [0; 4]), format, r, color)
     }
 

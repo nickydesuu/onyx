@@ -17,7 +17,8 @@ Barra de tareas y lanzador para Windows 11, escritos en Rust. Sustituyen a los d
 - **Clic derecho en una app de la barra:** nueva ventana, anclar, cerrar o finalizar tarea. El clic central abre otra ventana.
 - **Español e inglés**, se elige en el configurador.
 - **Bloquear, suspender, reiniciar o apagar** desde el lanzador o con clic derecho en una zona vacía de la barra.
-- **Junto al reloj:** iconos de otros programas, red y volumen. La rueda sobre el altavoz cambia el volumen; el clic abre un panel. Bajando la rueda dentro del panel aparece el volumen de cada app. El icono de red muestra tu conexión y las redes wifi cercanas.
+- **Junto al reloj:** iconos de otros programas, red y volumen. La rueda sobre el altavoz cambia el volumen; el clic abre un panel. Bajando la rueda dentro del panel aparece el volumen de cada app. El icono de red muestra tu conexión y las redes wifi cercanas. Se pueden añadir Bluetooth, ajustes, notificaciones, recortes y más.
+- **A tu gusto:** colores, temas, tipografía, espacio entre apps, icono de inicio (o tu propia imagen) y formato del reloj.
 - **Clic derecho en el escritorio:** menú propio en el fondo. Sobre un icono sale el de Windows; con Mayús, también en el fondo.
 - **En los juegos se aparta:** a pantalla completa retira los ganchos de teclado y ratón y las barras, y la tecla Windows abre el Inicio normal. Con navegadores y reproductores de vídeo conocidos, la tecla sigue abriendo Onyx.
 - **Si falla, devuelve Windows a su estado.** Un segundo proceso vigila al principal.
@@ -78,12 +79,12 @@ name = "Mis proyectos"
 run = 'C:\Users\yo\Proyectos'
 ```
 
-**Iconos siempre visibles:** se respetan los que actives en Configuración de Windows > Personalización > Barra de tareas > Otros iconos de la bandeja del sistema. El resto queda tras la flecha. El cambio se aplica al abrir ese panel.
+**Iconos siempre visibles:** elige en la página Iconos del configurador qué apps en segundo plano están siempre en la barra. Las que no toques siguen lo que diga Configuración de Windows > Personalización > Barra de tareas. El resto queda tras la flecha.
 
 ## Límites conocidos
 
 - Los iconos de programas abiertos como administrador pueden no responder a los clics.
-- No hay indicador de batería, y el reloj no abre el calendario.
+- El reloj no abre el calendario.
 - Con un programa abierto como administrador en primer plano, la tecla Windows puede abrir el Inicio normal.
 - `Win+T`, `Win+B` y `Win+1…9` siguen apuntando a la barra nativa oculta.
 - El buscador no admite teclados con composición (japonés, chino…).
