@@ -506,7 +506,6 @@ impl Default for Config {
                 auto_hide: false,
                 height: 44.0,
                 icon_size: 26.0,
-                all_windows: false,
                 ..BarRule::default()
             },
             theme: Theme::default(),
