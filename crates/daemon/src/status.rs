@@ -1,6 +1,6 @@
 //! The area next to the clock: other programs' icons, network and volume.
 
-use shell_core::config::{Config, Extra, Source, StatusArea, Tray};
+use shell_core::config::{Config, Extra, Source, StatusArea, Tray, Widget};
 use shell_ui::{Align, Bitmap, Canvas, Font, Gfx, Rect};
 use std::collections::HashMap;
 use win_hooks::{
@@ -119,7 +119,7 @@ impl Status {
         if wanted != self.bluetooth.is_some() {
             self.bluetooth = wanted.then(|| bluetooth::Monitor::new(target, messages[0]));
         }
-        let music = c.player.enabled || (panel && c.panel.music);
+        let music = c.player.enabled || (panel && c.panel.music) || c.launcher.widgets.contains(&Widget::Music);
         let spotify = c.player.source == Source::Spotify;
         if !music {
             self.media = None;

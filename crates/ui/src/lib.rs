@@ -480,6 +480,14 @@ impl Canvas<'_> {
         };
     }
 
+    /// Runs `f` without letting it draw outside `r`.
+    pub fn clipped(&self, r: Rect, f: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
+        unsafe { self.ctx.PushAxisAlignedClip(&r.d2d(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE) };
+        let done = f(self);
+        unsafe { self.ctx.PopAxisAlignedClip() };
+        done
+    }
+
     /// Runs `f` with everything moved by `x` and `y`.
     pub fn shifted(&self, x: f32, y: f32, f: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
         unsafe {

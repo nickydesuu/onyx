@@ -1,7 +1,7 @@
 import { AboutSlint, ListView, ScrollView } from "std-widgets.slint";
 import {
     Cfg, Ink, MonitorInfo, Preset, TrayApp, Label, Hint, Glyph, Card, Toggle, Row, Slider, Segmented, Action, Preview, Field, Tile,
-    ColorCard, StartIcon, StyleTile, Switches,
+    ColorCard, StartIcon, StyleTile, Switches, HomeTile,
 } from "widgets.slint";
 
 export { Cfg, MonitorInfo, Preset, TrayApp }
@@ -165,6 +165,7 @@ export component Studio inherits Window {
                 NavItem { icon: "\u{e771}"; text: Cfg.t("Aspecto", "Appearance"); selected: root.page == 1; clicked => { root.page = 1; } }
                 NavItem { icon: "\u{e80a}"; text: Cfg.t("Iconos", "Icons"); selected: root.page == 7; clicked => { root.page = 7; } }
                 NavItem { icon: "\u{e823}"; text: Cfg.t("Reloj", "Clock"); selected: root.page == 8; clicked => { root.page = 8; } }
+                NavItem { icon: "\u{e8a9}"; text: Cfg.t("Lanzador", "Launcher"); selected: root.page == 10; clicked => { root.page = 10; } }
                 NavItem { icon: "\u{e8d6}"; text: Cfg.t("Panel y música", "Panel and music"); selected: root.page == 9; clicked => { root.page = 9; } }
                 NavItem { icon: "\u{e7f4}"; text: Cfg.t("Monitores", "Displays"); selected: root.page == 2; clicked => { root.page = 2; } }
                 NavItem { icon: "\u{e945}"; text: Cfg.t("Comportamiento", "Behavior"); selected: root.page == 3; clicked => { root.page = 3; } }
@@ -378,6 +379,15 @@ export component Studio inherits Window {
                         }
                     }
                     Row {
+                        title: Cfg.t("Tamaño", "Size");
+                        Slider { value <=> Cfg.start-size; minimum: 0.5; maximum: 1.4; step: 0.01; shown: self.value * 100; suffix: " %"; edited => { Cfg.edited(); } }
+                    }
+                    Row {
+                        title: Cfg.t("Tamaño de fábrica", "Default size");
+                        hint: Cfg.t("El que mejor le va a cada icono.", "The one that suits each icon best.");
+                        Action { text: Cfg.t("Restablecer", "Reset"); clicked => { Cfg.start-size-reset(); } }
+                    }
+                    Row {
                         title: Cfg.t("Tu propia imagen", "Your own picture");
                         hint: Cfg.start-image == "" ? Cfg.t("PNG, JPG o ICO. Mejor cuadrada y con fondo transparente.", "PNG, JPG or ICO. Best if square with a transparent background.") : Cfg.start-image;
                         Action { text: Cfg.t("Elegir imagen", "Choose a picture"); clicked => { Cfg.choose-start-image(); } }
@@ -509,6 +519,71 @@ export component Studio inherits Window {
                         title: Cfg.t("Mostrar el escritorio", "Show the desktop");
                         hint: Cfg.t("Una marca al final de la barra: al pulsarla se esconden todas las ventanas, y otra vez las devuelve.", "A mark at the end of the bar: one click hides every window, another brings them back.");
                         Toggle { on <=> Cfg.show-desktop; toggled => { Cfg.edited(); } }
+                    }
+                }
+            }
+
+            if root.page == 10: Page {
+                title: Cfg.t("Lanzador", "Launcher");
+                preview: false;
+                Card {
+                    Row {
+                        title: Cfg.t("Qué sale al abrirlo", "What it opens with");
+                        hint: Cfg.t("Al escribir, busca siempre entre todas tus apps.", "Typing always searches all your apps.");
+                    }
+                    HorizontalLayout {
+                        spacing: 10px;
+                        for name[i] in [Cfg.t("Más usadas", "Most used"), Cfg.t("Ancladas primero", "Pinned first"), Cfg.t("Todas", "All"), Cfg.t("Lista A-Z", "List A-Z"), Cfg.t("Solo buscador", "Only search")]: HomeTile {
+                            kind: i;
+                            label: name;
+                            selected: Cfg.launcher-home == i;
+                            clicked => { Cfg.launcher-home = i; Cfg.edited(); }
+                        }
+                    }
+                }
+                Card {
+                    Row {
+                        title: Cfg.t("Widgets", "Widgets");
+                        hint: Cfg.t("Tarjetas encima de las apps. Enciende las que quieras.", "Cards above the apps. Turn on the ones you want.");
+                    }
+                    Row { title: Cfg.t("Hora y fecha", "Time and date"); Toggle { on <=> Cfg.widget-clock; toggled => { Cfg.edited(); } } }
+                    Row { title: Cfg.t("El tiempo", "Weather"); Toggle { on <=> Cfg.widget-weather; toggled => { Cfg.edited(); } } }
+                    if Cfg.widget-weather: Row {
+                        title: Cfg.t("Tu ciudad", "Your city");
+                        hint: Cfg.place-state == 1 ? Cfg.t("Buscando…", "Searching…")
+                            : Cfg.place-state == 2 ? Cfg.t("No la encuentro. Prueba con otro nombre.", "Not found. Try another name.")
+                            : Cfg.place-state == 3 ? Cfg.t("No se ha podido conectar.", "Could not connect.")
+                            : Cfg.place-name != "" ? Cfg.place-name
+                            : Cfg.t("Se consulta en open-meteo.com. Solo se envía la ciudad.", "Asked to open-meteo.com. Only the city is sent.");
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Field { width: 170px; label: Cfg.t("Ciudad", "City"); text <=> Cfg.city; }
+                            Action {
+                                text: Cfg.t("Buscar", "Search");
+                                active: Cfg.place-state != 1 && Cfg.city != "";
+                                clicked => { Cfg.find-city(); }
+                            }
+                        }
+                    }
+                    if Cfg.widget-weather: Row {
+                        title: Cfg.t("Grados", "Degrees");
+                        Segmented {
+                            cell: 60px;
+                            options: ["°C", "°F"];
+                            current: Cfg.fahrenheit ? 1 : 0;
+                            picked(i) => { Cfg.fahrenheit = i == 1; Cfg.edited(); }
+                        }
+                    }
+                    Row { title: Cfg.t("Calendario", "Calendar"); Toggle { on <=> Cfg.widget-calendar; toggled => { Cfg.edited(); } } }
+                    Row {
+                        title: Cfg.t("Música", "Music");
+                        hint: Cfg.t("La canción y sus botones. En «Panel y música» eliges si solo Spotify o cualquiera.", "The song and its buttons. Choose Spotify or any player under \"Panel and music\".");
+                        Toggle { on <=> Cfg.widget-music; toggled => { Cfg.edited(); } }
+                    }
+                    Row {
+                        title: Cfg.t("Estado del PC", "PC status");
+                        hint: Cfg.t("Procesador, memoria y disco.", "Processor, memory and disk.");
+                        Toggle { on <=> Cfg.widget-system; toggled => { Cfg.edited(); } }
                     }
                 }
             }

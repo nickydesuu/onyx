@@ -324,7 +324,7 @@ impl Bar {
     }
 
     fn item(&self, s: &Shared, key: String) -> Result<Item> {
-        // The logo has no background, so it is drawn a bit bigger than an app.
+        // The start button can be bigger than the apps.
         let size = self.rule.icon_size + if key.is_empty() { self.start_room() * 2.0 } else { 0.0 };
         let icon = s.gfx.layer(size, size, self.monitor.scale)?;
         let half = size * self.monitor.scale / 2.0;
@@ -335,15 +335,18 @@ impl Bar {
 
     /// Extra space on each side of the start button, inside its own cell.
     fn start_room(&self) -> f32 {
-        (self.rule.icon_size * 0.06).min(self.rule.spacing / 2.0 + 1.0)
+        (self.rule.icon_size * 0.2).min(self.rule.spacing / 2.0 + 1.0)
     }
 
     fn draw_launcher_button(&mut self, s: &Shared) -> Result<()> {
         let n = self.rule.icon_size;
         let picture = s.start_picture();
         let room = self.start_room();
-        let logo = s.config.launcher.icon == StartIcon::Onyx;
-        let r = if logo { Rect::new(0.0, 0.0, n + room * 2.0, n + room * 2.0) } else { Rect::new(room, room, n, n) };
+        let whole = n + room * 2.0;
+        let size = s.config.launcher.button_size();
+        let side = (n * size).min(whole);
+        let edge = (whole - side) / 2.0;
+        let r = Rect::new(edge, edge, side, side);
         s.gfx.draw(&self.items[0].icon, |c| match &picture {
             Some(Some(bmp)) => {
                 c.image(bmp, r);
@@ -351,7 +354,7 @@ impl Bar {
             }
             // Still loading.
             Some(None) => Ok(()),
-            None => c.shifted(room, room, |c| paint_start(c, s.config.launcher.icon, n, s.accent())),
+            None => c.shifted(edge, edge, |c| paint_start(c, s.config.launcher.icon, side, s.accent())),
         })?;
         self.items[0].drawn = !matches!(picture, Some(None));
         Ok(())
@@ -750,8 +753,11 @@ impl Bar {
         c.stroke(r, f.radius, (1.0, 1.0, 1.0, theme.border))?;
         for (i, item) in self.items.iter().enumerate() {
             let (x, y) = self.icon_pos(i);
-            let side = self.rule.icon_size + if i == 0 { self.start_room() * 2.0 } else { 0.0 };
-            let at = Rect::new(f.apps_x - f.x + x, y, side, side);
+            let n = self.rule.icon_size;
+            let side = if i == 0 { n * s.config.launcher.button_size() } else { n };
+            let whole = if i == 0 { n + self.start_room() * 2.0 } else { n };
+            let edge = (whole - side) / 2.0;
+            let at = Rect::new(f.apps_x - f.x + x + edge, y + edge, side, side);
             let start = s.start_picture().flatten();
             match if i == 0 { start.as_ref() } else { s.icons.get(&item.key).and_then(|i| i.as_ref()) } {
                 Some(bmp) => c.image(bmp, at),

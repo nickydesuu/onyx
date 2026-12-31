@@ -307,6 +307,46 @@ impl Default for Panel {
     }
 }
 
+/// What the launcher shows before typing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Home {
+    /// The most used apps.
+    #[default]
+    Used,
+    /// The ones pinned to the bar, and then the most used.
+    Pinned,
+    /// Every app, as big icons.
+    All,
+    /// Every app, from A to Z.
+    List,
+    /// Nothing but the search box.
+    Search,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Widget {
+    Clock,
+    Weather,
+    Calendar,
+    Music,
+    /// Processor, memory and disk.
+    System,
+}
+
+impl Widget {
+    /// In the order they take.
+    pub const ALL: [Self; 5] = [Self::Clock, Self::Weather, Self::Calendar, Self::Music, Self::System];
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    pub name: String,
+    pub latitude: f32,
+    pub longitude: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Launcher {
@@ -316,11 +356,40 @@ pub struct Launcher {
     /// Picture file for the button.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub image: String,
+    /// Against the size of the apps; without it, what suits the icon.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    /// What shows up before typing.
+    pub home: Home,
+    /// Cards at the top.
+    pub widgets: Vec<Widget>,
+    /// Temperatures in Fahrenheit.
+    pub fahrenheit: bool,
+    /// City of the weather.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<Place>,
+}
+
+impl Launcher {
+    /// Size of the button against the apps.
+    pub fn button_size(&self) -> f32 {
+        // The logo is bold: a bit smaller it does not outshine the apps.
+        self.size.unwrap_or(if self.icon == StartIcon::Onyx { 0.88 } else { 1.0 })
+    }
 }
 
 impl Default for Launcher {
     fn default() -> Self {
-        Self { win_key: true, icon: StartIcon::default(), image: String::new() }
+        Self {
+            win_key: true,
+            icon: StartIcon::default(),
+            image: String::new(),
+            size: None,
+            home: Home::default(),
+            widgets: Vec::new(),
+            fahrenheit: false,
+            place: None,
+        }
     }
 }
 
@@ -496,9 +565,12 @@ impl Config {
         if self.tray.is_empty() {
             doc.remove("tray");
         }
-        if self.launcher.image.is_empty() {
-            if let Some(launcher) = doc.get_mut("launcher").and_then(|l| l.as_table_like_mut()) {
-                launcher.remove("image");
+        if let Some(launcher) = doc.get_mut("launcher").and_then(|l| l.as_table_like_mut()) {
+            let l = &self.launcher;
+            for (key, gone) in [("image", l.image.is_empty()), ("size", l.size.is_none()), ("place", l.place.is_none())] {
+                if gone {
+                    launcher.remove(key);
+                }
             }
         }
         if self.pin.is_empty() {
@@ -561,6 +633,7 @@ impl Config {
         self.theme.tint = self.theme.tint.clamp(0.0, 1.0);
         self.theme.radius = self.theme.radius.clamp(0.0, 60.0);
         self.theme.border = self.theme.border.clamp(0.0, 1.0);
+        self.launcher.size = self.launcher.size.map(|s| s.clamp(0.5, 1.4));
         self.player.width = self.player.width.clamp(160.0, 420.0);
         self.clock.size = self.clock.size.clamp(9.0, 26.0);
     }
@@ -752,6 +825,35 @@ mod tests {
         assert_eq!(Config::parse(&text).unwrap(), c);
         c.launcher.image.clear();
         c.status.extra.clear();
+        assert_eq!(Config::parse(&c.write_into(&text).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn the_start_button_has_its_own_size_until_the_user_chooses() {
+        let mut c = Config::default();
+        assert_eq!(c.launcher.button_size(), 0.88);
+        c.launcher.icon = StartIcon::Dots;
+        assert_eq!(c.launcher.button_size(), 1.0);
+        c.launcher.size = Some(1.2);
+        let text = c.write_into("").unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), c);
+        c.launcher.size = None;
+        assert_eq!(Config::parse(&c.write_into(&text).unwrap()).unwrap(), c);
+        assert_eq!(Config::parse("[launcher]\nsize = 9.0\n").unwrap().launcher.button_size(), 1.4);
+    }
+
+    #[test]
+    fn launcher_home_and_widgets() {
+        let mut c = Config::parse("[launcher]\nwin_key = true\n[clock]\nseconds = true\n").unwrap();
+        assert_eq!((c.launcher.home, c.launcher.widgets.len()), (Home::Used, 0));
+        c.launcher.home = Home::List;
+        c.launcher.widgets = Widget::ALL.to_vec();
+        c.launcher.place = Some(Place { name: "Madrid".into(), latitude: 40.417, longitude: -3.703 });
+        let text = c.write_into("[launcher]\nwin_key = true # mine\n[clock]\nseconds = true\n").unwrap();
+        assert!(text.contains("# mine"));
+        assert_eq!(Config::parse(&text).unwrap(), c, "{text}");
+        assert_eq!(c.write_into(&text).unwrap(), text);
+        c.launcher.place = None;
         assert_eq!(Config::parse(&c.write_into(&text).unwrap()).unwrap(), c);
     }
 

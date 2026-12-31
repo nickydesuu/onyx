@@ -465,6 +465,9 @@ impl App {
         if self.flyout.open == Some(Card::Control) {
             report(self.flyout.paint(&self.shared));
         }
+        if self.launcher.open {
+            report(self.launcher.paint_board(&self.shared));
+        }
     }
 
     fn song_order(&self, c: media::Command) {
@@ -766,7 +769,7 @@ impl App {
             || clock_changed
             || new.status != old.status
             || new.player != old.player
-            || (new.launcher.icon, &new.launcher.image) != (old.launcher.icon, &old.launcher.image);
+            || new.launcher != old.launcher;
         self.shared.dress();
         self.shared.status.configure(&self.shared.config, self.control, STATUS_MESSAGES);
         self.shared.want_cover();
@@ -835,6 +838,8 @@ impl App {
             Command::Restart => win::shutdown(&["/r", "/t", "0"]),
             Command::Shutdown => win::shutdown(&["/s", "/hybrid", "/t", "0"]),
             Command::SignOut => win::shutdown(&["/l"]),
+            Command::Song(c) => self.song_order(c),
+            Command::Player => self.open_player(),
         }
     }
 
@@ -1016,6 +1021,8 @@ impl App {
                 WM_MOUSEMOVE => l.mouse(s, x, y).map(|_| None),
                 WM_LBUTTONUP => l.click(s, x, y),
                 WM_CLOSE => l.hide(s).map(|_| None),
+                WM_MOUSEWHEEL => l.wheel(s, (wp.0 >> 16) as i16 as i32).map(|_| None),
+                WM_TIMER if wp.0 == launcher::TIMER_WIDGETS && l.open => l.tick(s).map(|_| None),
                 WM_TIMER => {
                     let _ = unsafe { KillTimer(Some(hwnd), wp.0) };
                     if !l.open {
@@ -1476,6 +1483,46 @@ mod tests {
                     let (w, h) = bar.size();
                     save(&format!("{name}{}", player as u8), s.gfx.snapshot(w, h, 1.5, |c| bar.picture(&s, c)).unwrap());
                 }
+            }
+            let mut l = Launcher::new(&s).unwrap();
+            s.loader.request(Request::Apps);
+            use shell_core::config::{Home, Widget};
+            let wait = |s: &mut Shared, l: &mut Launcher, ms: u128| {
+                let start = std::time::Instant::now();
+                while start.elapsed().as_millis() < ms {
+                    match s.loader.rx.recv_timeout(std::time::Duration::from_millis(30)) {
+                        Ok(Reply::Apps(list)) => l.set_apps(s, list).unwrap(),
+                        Ok(Reply::Icon { key, size, pixels }) => {
+                            let bmp = (!pixels.is_empty()).then(|| s.gfx.bitmap(&pixels, size, size).unwrap());
+                            s.icons.insert(key, bmp);
+                        }
+                        Err(_) => {}
+                    }
+                }
+            };
+            wait(&mut s, &mut l, 1500);
+            let place = shell_core::config::Place { name: "Madrid, España".into(), latitude: 40.42, longitude: -3.7 };
+            win_hooks::weather::refresh(&place, control, MSG_REPLY, 0);
+            let all = Widget::ALL.to_vec();
+            let looks = [
+                ("used0", Home::Used, vec![], 900.0, "", 0.0),
+                ("used3", Home::Used, vec![Widget::Clock, Widget::Weather, Widget::Music], 900.0, "", 0.0),
+                ("list5", Home::List, all.clone(), 900.0, "", 300.0),
+                ("list0", Home::List, vec![], 900.0, "", 0.0),
+                ("all1", Home::All, vec![Widget::Clock], 900.0, "", 200.0),
+                ("pins2", Home::Pinned, vec![Widget::Calendar, Widget::System], 560.0, "", 0.0),
+                ("search0", Home::Search, vec![], 900.0, "", 0.0),
+                ("search4", Home::Search, all[..4].to_vec(), 900.0, "", 0.0),
+                ("typed", Home::Search, all, 900.0, "c", 0.0),
+            ];
+            for (name, home, widgets, room, typed, scroll) in looks {
+                (s.config.launcher.home, s.config.launcher.widgets) = (home, widgets);
+                s.config.launcher.place = Some(place.clone());
+                l.pretend(&s, room, typed, scroll).unwrap();
+                s.gfx.snapshot(640.0, 10.0, 1.0, |c| l.picture(&s, c)).unwrap();
+                wait(&mut s, &mut l, 900);
+                let h = l.pretend(&s, room, typed, scroll).unwrap();
+                save(&format!("launcher-{name}"), s.gfx.snapshot(640.0, h, 1.0, |c| l.picture(&s, c)).unwrap());
             }
             let mut card = Flyout::new(&s).unwrap();
             card.set_network(network::state());

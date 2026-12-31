@@ -9,6 +9,7 @@ mod log;
 mod menu;
 mod status;
 mod studio;
+mod widgets;
 mod win;
 
 use win_hooks::{autostart, signal::Presence, start_menu, taskbar};

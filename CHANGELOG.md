@@ -2,6 +2,12 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.6.3
+
+- Choose what the launcher opens with: most used apps, pinned ones first, all of them, a list from A to Z, or only the search box. In Onyx Studio, under Launcher.
+- Optional cards in the launcher: time and date, weather of your city, calendar, music, and how busy the PC is.
+- Choose the size of the start button, under Icons. The logo is now a bit smaller.
+
 ## 0.6.2
 
 - New round logo, in the programs, the start button and the project page.

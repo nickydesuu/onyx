@@ -19,8 +19,10 @@ pub mod network;
 pub mod release;
 pub mod signal;
 pub mod start_menu;
+pub mod system;
 pub mod taskbar;
 pub mod tray;
+pub mod weather;
 
 use windows::Win32::{
     Foundation::{COLORREF, HWND},

@@ -7,7 +7,7 @@ mod system;
 mod update;
 
 use shell_core::{
-    config::{BarRule, Clock, Config, Extra, GameMode, Panel, Player, Source, Speed, StartIcon, StatusArea, Style, Theme, AUTO},
+    config::{BarRule, Clock, Config, Extra, GameMode, Home, Panel, Player, Source, Speed, StartIcon, StatusArea, Style, Theme, Widget, AUTO},
     files,
     lang::{self, tr, Language},
     presets::PRESETS,
@@ -26,7 +26,7 @@ use std::{
 use win_hooks::{
     clock, monitors,
     signal::{daemon_running, paused, request_reload, Presence},
-    tray,
+    tray, weather,
 };
 
 slint::include_modules!();
@@ -34,6 +34,7 @@ slint::include_modules!();
 const LANGUAGES: [Language; 3] = [Language::Auto, Language::Es, Language::En];
 const SPEEDS: [Speed; 4] = [Speed::Slow, Speed::Normal, Speed::Fast, Speed::Off];
 
+const HOMES: [Home; 5] = [Home::Used, Home::Pinned, Home::All, Home::List, Home::Search];
 const STYLES: [Style; 3] = [Style::Dock, Style::Capsule, Style::Edge];
 
 /// In the order of the drawings in widgets.slint.
@@ -217,6 +218,50 @@ fn main() -> Result<(), slint::PlatformError> {
             show_panel_themes(&window, &state.config.panel);
             window.global::<Cfg>().set_dirty(state.config != state.original);
             save_soon();
+        }
+    });
+    cfg.on_start_size_reset({
+        let (window, state, save_soon) = (window.as_weak(), state.clone(), save_soon.clone());
+        move || {
+            let Some(window) = window.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            state.config.launcher.size = None;
+            window.global::<Cfg>().set_start_size(state.config.launcher.button_size());
+            window.global::<Cfg>().set_dirty(state.config != state.original);
+            save_soon();
+        }
+    });
+    // Found on another thread; the answer waits here for the window.
+    let (found_place, places) = std::sync::mpsc::channel();
+    cfg.on_find_city({
+        let window = window.as_weak();
+        move || {
+            let Some(w) = window.upgrade() else { return };
+            let cfg = w.global::<Cfg>();
+            cfg.set_place_state(1);
+            let (name, found, window) = (cfg.get_city().to_string(), found_place.clone(), window.clone());
+            let spanish = lang::spanish();
+            std::thread::spawn(move || {
+                let _ = found.send(weather::find(&name, spanish));
+                let _ = window.upgrade_in_event_loop(|w| w.global::<Cfg>().invoke_city_found());
+            });
+        }
+    });
+    cfg.on_city_found({
+        let (window, state, save_soon) = (window.as_weak(), state.clone(), save_soon.clone());
+        move || {
+            let (Some(window), Ok(answer)) = (window.upgrade(), places.try_recv()) else { return };
+            let mut state = state.borrow_mut();
+            match answer {
+                Ok(Some(place)) => {
+                    state.config.launcher.place = Some(place);
+                    show_place(&window, &state.config);
+                    window.global::<Cfg>().set_dirty(state.config != state.original);
+                    save_soon();
+                }
+                Ok(None) => window.global::<Cfg>().set_place_state(2),
+                Err(_) => window.global::<Cfg>().set_place_state(3),
+            }
         }
     });
     cfg.on_tray_changed({
@@ -481,6 +526,14 @@ fn samples(window: &Studio, c: &Clock) {
     }
 }
 
+fn show_place(window: &Studio, c: &Config) {
+    let name = c.launcher.place.as_ref().map(|p| p.name.as_str()).unwrap_or_default();
+    let cfg = window.global::<Cfg>();
+    cfg.set_place_name(name.into());
+    cfg.set_city(name.split(',').next().unwrap_or_default().into());
+    cfg.set_place_state(0);
+}
+
 fn show_picture(window: &Studio, path: &str) {
     thread_local!(static LAST: RefCell<String> = const { RefCell::new(String::new()) });
     if LAST.with(|l| l.replace(path.to_string()) != path) {
@@ -533,6 +586,16 @@ fn show(window: &Studio, s: &State) {
     cfg.set_start_icon(START_ICONS.iter().position(|i| *i == launcher.icon).unwrap_or(0) as i32);
     cfg.set_start_image(launcher.image.as_str().into());
     show_picture(window, &launcher.image);
+    cfg.set_start_size(launcher.button_size());
+    cfg.set_launcher_home(HOMES.iter().position(|h| *h == launcher.home).unwrap_or(0) as i32);
+    let shows = |w| launcher.widgets.contains(&w);
+    cfg.set_widget_clock(shows(Widget::Clock));
+    cfg.set_widget_weather(shows(Widget::Weather));
+    cfg.set_widget_calendar(shows(Widget::Calendar));
+    cfg.set_widget_music(shows(Widget::Music));
+    cfg.set_widget_system(shows(Widget::System));
+    cfg.set_fahrenheit(launcher.fahrenheit);
+    show_place(window, &s.config);
 
     let c = &s.config.clock;
     cfg.set_clock_time(c.time);
@@ -618,8 +681,24 @@ fn read(window: &Studio, s: &mut State) {
     s.config.theme = theme;
     s.config.motion.speed = SPEEDS[(cfg.get_speed().max(0) as usize).min(3)];
     s.config.launcher.win_key = cfg.get_win_key();
+    // Each icon brings its own size until the user moves the slider.
+    let now = cfg.get_start_size();
+    if (now - s.config.launcher.button_size()).abs() > 0.004 {
+        s.config.launcher.size = Some(now);
+    }
     s.config.launcher.icon = START_ICONS[(cfg.get_start_icon().max(0) as usize).min(START_ICONS.len() - 1)];
     s.config.launcher.image = cfg.get_start_image().into();
+    cfg.set_start_size(s.config.launcher.button_size());
+    s.config.launcher.home = HOMES[(cfg.get_launcher_home().max(0) as usize).min(HOMES.len() - 1)];
+    let widgets = Widget::ALL.into_iter().filter(|w| match w {
+        Widget::Clock => cfg.get_widget_clock(),
+        Widget::Weather => cfg.get_widget_weather(),
+        Widget::Calendar => cfg.get_widget_calendar(),
+        Widget::Music => cfg.get_widget_music(),
+        Widget::System => cfg.get_widget_system(),
+    });
+    s.config.launcher.widgets = widgets.collect();
+    s.config.launcher.fahrenheit = cfg.get_fahrenheit();
     s.config.clock = Clock {
         time: cfg.get_clock_time(),
         seconds: cfg.get_clock_seconds(),
@@ -746,7 +825,7 @@ mod tests {
         show(&window, &state);
         window.show().unwrap();
         screen.set_size(slint::PhysicalSize::new(SIZE.0, SIZE.1));
-        for (page, style) in [(0, 0), (1, 1), (2, 0), (2, 1), (2, 2), (7, 1), (8, 1), (9, 0), (9, 1)] {
+        for (page, style) in [(0, 0), (1, 1), (2, 0), (2, 1), (2, 2), (7, 1), (8, 1), (9, 0), (9, 1), (10, 0)] {
             window.set_page(page);
             cfg.set_bar_style(style);
             cfg.set_player_on(page == 9);

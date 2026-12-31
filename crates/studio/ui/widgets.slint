@@ -47,6 +47,24 @@ export global Cfg {
     // Button of the launcher, in the order of `StartIcon`
     in-out property <int> start-icon: 0;
     in-out property <string> start-image;
+    // Against the apps
+    in-out property <float> start-size: 1;
+    callback start-size-reset();
+
+    // What the launcher opens with, in the order of `Home`
+    in-out property <int> launcher-home: 0;
+    in-out property <bool> widget-clock: false;
+    in-out property <bool> widget-weather: false;
+    in-out property <bool> widget-calendar: false;
+    in-out property <bool> widget-music: false;
+    in-out property <bool> widget-system: false;
+    in-out property <bool> fahrenheit: false;
+    in-out property <string> city;
+    in property <string> place-name;
+    // 0 nothing to say, 1 searching, 2 not found, 3 no connection
+    in property <int> place-state: 0;
+    callback find-city();
+    callback city-found();
     in property <image> start-picture;
     in property <image> mark: @image-url("img/mark.png");
     callback choose-start-image();
@@ -743,6 +761,75 @@ export component StyleTile inherits Tile {
     }
 }
 
+// Small drawing of what the launcher shows, to pick one.
+export component HomeTile inherits Tile {
+    in property <int> kind;
+    height: 128px;
+    Rectangle {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        height: 80px;
+        border-radius: 8px;
+        clip: true;
+        background: @linear-gradient(125deg, #1c2747 0%, #4a2f6b 45%, #a3496b 78%, #e08a5b 100%);
+        Rectangle {
+            width: 82px;
+            height: root.kind == 4 ? 16px : 66px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: #ffffff30;
+            background: #000000a8;
+            Rectangle { x: 7px; y: 6px; width: 2px; height: 5px; background: Cfg.accent; }
+            Rectangle { x: 11px; y: 7px; width: 26px; height: 3px; border-radius: 1.5px; background: #ffffff70; }
+            if root.kind < 3: Rectangle {
+                y: 16px;
+                height: 50px;
+                clip: true;
+                for i in (root.kind == 2 ? 20 : 15): Rectangle {
+                    x: 7px + mod(i, 5) * 14.5px;
+                    y: 5px + floor(i / 5) * 15px;
+                    width: 10px;
+                    height: 10px;
+                    border-radius: 3px;
+                    background: root.kind == 1 && i < 5 ? Cfg.accent : #ffffffb0;
+                }
+                if root.kind == 2: Rectangle { x: 78px; y: 5px; width: 2px; height: 18px; border-radius: 1px; background: #ffffff90; }
+            }
+            if root.kind == 3: Rectangle {
+                y: 16px;
+                height: 50px;
+                for letter[i] in ["A", "B"]: Rectangle {
+                    x: 7px;
+                    y: 2px + i * 24px;
+                    width: 66px;
+                    height: 22px;
+                    Text { x: 0; y: 0; text: letter; font-size: 7px; font-weight: 700; color: Cfg.accent; }
+                    for j in 2: Rectangle {
+                        x: 10px;
+                        y: 2px + j * 10px;
+                        width: 46px;
+                        height: 8px;
+                        Rectangle { x: 0; width: 7px; height: 7px; border-radius: 2px; background: #ffffffb0; }
+                        Rectangle { x: 11px; width: j == 0 ? 30px : 22px; height: 3px; border-radius: 1.5px; background: #ffffff80; }
+                    }
+                }
+            }
+        }
+    }
+    Label {
+        x: 6px;
+        y: 96px;
+        width: parent.width - 12px;
+        height: 24px;
+        text: root.label;
+        font-size: 12px;
+        horizontal-alignment: center;
+        overflow: elide;
+        color: root.selected ? Ink.text : Ink.dim;
+    }
+}
+
 // The bar at real size, on a sample wallpaper.
 export component Preview inherits Rectangle {
     property <length> bar-h: Cfg.height * 1px;
@@ -791,7 +878,7 @@ export component Preview inherits Rectangle {
                 border-radius: root.icon-h * 0.24;
                 background: c;
             }
-            if i == 0: StartIcon { kind: Cfg.start-icon; size: root.icon-h; }
+            if i == 0: StartIcon { kind: Cfg.start-icon; size: root.icon-h * Cfg.start-size; }
             if i > 0 && i < 4: Rectangle {
                 property <length> len: i == 1 ? 14px : 4px;
                 x: (parent.width - self.len) / 2;

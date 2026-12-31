@@ -1,17 +1,17 @@
 //! Centred launcher opened by the Windows key.
 
-use crate::{app::Shared, status::glyph, win, win::tr};
+use crate::{app::Shared, status::glyph, widgets, win, win::tr};
 use serde::{Deserialize, Serialize};
 use shell_core::{
-    config::{Pin, Speed},
+    config::{Home, Pin, Speed, Widget},
     files, search, versions,
 };
 use shell_ui::{
     icons::{App, Request, APPS_FOLDER},
-    place, push, resize, set_scale, Align, ContainerVisual, Font, Layer, Rect, Scene,
+    place, push, resize, set_scale, Align, Canvas, ContainerVisual, Font, Layer, Rect, Scene,
 };
 use std::collections::HashMap;
-use win_hooks::{apps, monitors};
+use win_hooks::{apps, media, monitors, system, weather};
 use windows::{
     core::{w, Result, HSTRING},
     Win32::{
@@ -20,16 +20,19 @@ use windows::{
             Input::KeyboardAndMouse::*,
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                SetTimer, SW_SHOWNORMAL, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+                SetTimer, SW_SHOWNORMAL, WM_TIMER, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
             },
         },
     },
 };
 
 pub const TIMER_CLOSED: usize = 1;
+/// Keeps the clock and the rest of the cards moving while it is open.
+pub const TIMER_WIDGETS: usize = 2;
 
 const W: f32 = 640.0;
-const H: f32 = 478.0;
+/// Room for the apps, or for the results.
+const BODY: f32 = 362.0;
 /// Key of the program's own icon.
 const OWN_ICON: &str = "onyx";
 const HEAD: f32 = 68.0;
@@ -39,7 +42,15 @@ const POWER: [Command; 4] = [Command::Lock, Command::Sleep, Command::Restart, Co
 const POWER_SIZE: f32 = 32.0;
 const COLS: usize = 6;
 const ROWS: usize = 3;
-const LINES: usize = 7;
+const CELL_H: f32 = (BODY - 16.0) / ROWS as f32;
+const LINE_H: f32 = (BODY - 16.0) / 7.0;
+/// Rows of the list from A to Z.
+const ROW_H: f32 = 44.0;
+const LETTER_H: f32 = 30.0;
+/// Letters at the right end of that list.
+const INDEX_W: f32 = 26.0;
+/// Marks a program that is opened by its file.
+const FILE: &str = "file:";
 const WHITE: (f32, f32, f32, f32) = (1.0, 1.0, 1.0, 0.95);
 const DIM: (f32, f32, f32, f32) = (1.0, 1.0, 1.0, 0.45);
 
@@ -54,6 +65,9 @@ pub enum Command {
     Shutdown,
     SignOut,
     Speed(Speed),
+    /// From the music card.
+    Song(media::Command),
+    Player,
 }
 
 const COMMANDS: [Command; 12] = [
@@ -85,6 +99,7 @@ impl Command {
             Self::Speed(Speed::Slow) => tr("Animaciones: lentas", "Animations: slow"),
             Self::Speed(Speed::Normal) => tr("Animaciones: normales", "Animations: normal"),
             Self::Speed(Speed::Fast) => tr("Animaciones: rápidas", "Animations: fast"),
+            Self::Song(_) | Self::Player => "",
             Self::Speed(Speed::Off) => tr("Animaciones: ninguna", "Animations: off"),
         }
     }
@@ -125,6 +140,7 @@ impl Command {
             Self::Shutdown => '\u{E7E8}',
             Self::SignOut => '\u{F3B1}',
             Self::Speed(_) => '\u{EC4A}',
+            Self::Song(_) | Self::Player => '\u{E8D6}',
         }
     }
 
@@ -158,6 +174,23 @@ pub struct Launcher {
     usage: Usage,
     query: Vec<u16>,
     results: Vec<Entry>,
+    /// Place of each result, from the top of everything that can be scrolled.
+    slots: Vec<Rect>,
+    /// First letters of the list and where each one starts.
+    letters: Vec<(char, f32)>,
+    /// Where the results are seen, and how far down they are.
+    area: Rect,
+    scroll: f32,
+    /// Height now, and the most it takes while open. Typing can need more room.
+    height: f32,
+    tallest: f32,
+    /// What fits on the display.
+    room: f32,
+    board: Option<Layer>,
+    meter: system::Meter,
+    load: system::Load,
+    /// Pointer over the cards.
+    over: Option<(f32, f32)>,
     selected: usize,
     /// Waiting for a second press.
     armed: Option<Command>,
@@ -199,6 +232,17 @@ impl Launcher {
             usage,
             query: Vec::new(),
             results: Vec::new(),
+            slots: Vec::new(),
+            letters: Vec::new(),
+            area: Rect::default(),
+            scroll: 0.0,
+            height: 0.0,
+            tallest: 0.0,
+            room: 0.0,
+            board: None,
+            meter: system::Meter::default(),
+            load: system::Load::default(),
+            over: None,
             selected: 0,
             armed: None,
             power: None,
@@ -212,24 +256,34 @@ impl Launcher {
 
     pub fn show(&mut self, s: &Shared) -> Result<()> {
         let Some(m) = monitors::under_cursor() else { return Ok(()) };
-        if self.scale != m.scale {
-            self.scale = m.scale;
-            self.paint_background(s)?;
-        }
-        let (w, h) = ((W * m.scale) as i32, (H * m.scale) as i32);
+        self.scale = m.scale;
+        self.room = (m.rect.bottom - m.rect.top) as f32 / m.scale * 0.9;
+        self.query.clear();
+        self.frame(s);
+        let (w, h) = ((W * m.scale) as i32, (self.tallest * m.scale) as i32);
         let left = m.rect.left + (m.rect.right - m.rect.left - w) / 2;
         let top = m.rect.top + (m.rect.bottom - m.rect.top - h) / 2;
         win::set_rect(self.hwnd, RECT { left, top, right: left + w, bottom: top + h });
+        self.paint_background(s)?;
 
         self.open = true;
         self.monitor = m.handle;
         self.chose = false;
-        self.query.clear();
+        self.over = None;
         self.power = None;
         self.mouse = None;
         self.search(s)?;
         // Newly installed apps show up without a restart.
         s.loader.request(Request::Apps);
+        let l = &s.config.launcher;
+        if !l.widgets.is_empty() {
+            self.load = self.meter.read();
+            // Soon, to have something to compare the processor with.
+            unsafe { SetTimer(Some(self.hwnd), TIMER_WIDGETS, 350, None) };
+        }
+        if let Some(place) = l.place.as_ref().filter(|_| l.widgets.contains(&Widget::Weather)) {
+            weather::refresh(place, self.hwnd, WM_TIMER, TIMER_WIDGETS);
+        }
 
         set_scale(&self.panel, 0.95)?;
         win::show(self.hwnd, true);
@@ -239,9 +293,40 @@ impl Launcher {
         s.gfx.spring_scale(&self.panel, 1.0)
     }
 
-    /// The theme changed: repaint everything next time it opens.
+    /// For tests: lays everything out for a display of that height, without
+    /// showing it. Then `picture` draws it.
+    #[cfg(test)]
+    pub fn pretend(&mut self, s: &Shared, room: f32, typed: &str, scroll: f32) -> Result<f32> {
+        (self.scale, self.room, self.query) = (1.5, room, typed.encode_utf16().collect());
+        self.search(s)?;
+        self.scroll = scroll.min(self.furthest());
+        self.load = system::Load { cpu: 0.23, memory: 0.61, disk: 0.93 };
+        Ok(self.height)
+    }
+
+    #[cfg(test)]
+    pub fn picture(&self, s: &Shared, c: &Canvas) -> Result<()> {
+        c.fill(Rect::new(0.0, 0.0, W, self.height), 22.0, (0.0, 0.0, 0.0, s.config.theme.tint.max(0.5)))?;
+        if self.selected < self.results.len() {
+            c.clipped(self.area, |c| c.fill(self.slot(self.selected), 12.0, (1.0, 1.0, 1.0, 0.10)))?;
+        }
+        self.draw(s, c)?;
+        if self.query.is_empty() {
+            c.shifted(0.0, HEAD, |c| widgets::paint(s, c, W, self.load, None))?;
+        }
+        Ok(())
+    }
+
+    /// The settings changed.
     pub fn invalidate(&mut self) {
-        self.scale = 0.0;
+        self.board = None;
+    }
+
+    /// Once per second while there are cards on screen.
+    pub fn tick(&mut self, s: &Shared) -> Result<()> {
+        unsafe { SetTimer(Some(self.hwnd), TIMER_WIDGETS, 1000, None) };
+        self.load = self.meter.read();
+        self.paint_board(s)
     }
 
     /// Name and shell path of an app on the bar. Programs without an entry in
@@ -303,28 +388,83 @@ impl Launcher {
         }
         sheets.push(s.gfx.solid((0.0, 0.0, 0.0, if theme.glass { theme.tint.max(0.5) } else { 1.0 }))?);
         for sheet in &sheets {
-            resize(sheet, W * k, H * k)?;
+            resize(sheet, W * k, self.height * k)?;
             push(&self.background, sheet)?;
         }
-        s.gfx.round_clip(&self.background, W * k, H * k, 22.0 * k)?;
-        shell_ui::center(&self.panel, W * k / 2.0, H * k / 2.0)
+        s.gfx.round_clip(&self.background, W * k, self.height * k, 22.0 * k)?;
+        // Below it, clicks belong to whatever is behind.
+        let part = RECT { left: 0, top: 0, right: (W * k) as i32, bottom: (self.height * k) as i32 };
+        win::set_region(self.hwnd, (self.height < self.tallest).then_some(part));
+        shell_ui::center(&self.panel, W * k / 2.0, self.height * k / 2.0)
     }
 
     fn text(&self) -> String {
         String::from_utf16_lossy(&self.query)
     }
 
-    fn grid(&self) -> bool {
-        self.query.is_empty()
+    /// Shares out the height between the cards and the apps.
+    fn frame(&mut self, s: &Shared) {
+        let l = &s.config.launcher;
+        let cards = widgets::height(l.widgets.len());
+        let body = match l.home {
+            Home::Search => 0.0,
+            _ => (self.room - HEAD - FOOT - cards).clamp(CELL_H + 16.0, BODY),
+        };
+        let home = HEAD + cards + body + FOOT;
+        self.tallest = home.max(HEAD + BODY + FOOT);
+        let typing = !self.query.is_empty();
+        self.height = if typing { self.tallest } else { home };
+        let top = if typing { HEAD } else { HEAD + cards };
+        self.area = Rect::new(0.0, top, W, self.height - top - FOOT);
+    }
+
+    /// The home view, or `None` while typing.
+    fn home(&self, s: &Shared) -> Option<Home> {
+        self.query.is_empty().then_some(s.config.launcher.home)
+    }
+
+    fn grid(&self, s: &Shared) -> bool {
+        matches!(self.home(s), Some(Home::Used | Home::Pinned | Home::All))
+    }
+
+    fn uses(&self, a: &App) -> u32 {
+        self.usage.count.get(&a.id).copied().unwrap_or(0)
+    }
+
+    fn home_apps(&self, s: &Shared, home: Home) -> Vec<App> {
+        let mut list: Vec<App> = self.apps.iter().filter(|a| !is_noise(&a.name)).cloned().collect();
+        let room = COLS * (((self.area.h - 16.0) / CELL_H).round() as usize).max(1);
+        match home {
+            Home::Search => list.clear(),
+            Home::Used | Home::Pinned => {
+                list.sort_by_key(|a| std::cmp::Reverse(self.uses(a)));
+                if home == Home::Pinned {
+                    let mut first: Vec<App> = s.config.pin.iter().map(|p| self.pinned(p)).collect();
+                    list.retain(|a| !first.iter().any(|f| f.id == a.id || f.name == a.name));
+                    first.append(&mut list);
+                    list = first;
+                }
+                list.truncate(room);
+            }
+            Home::All | Home::List => list.sort_by_cached_key(|a| (initial(&a.name) != '#', search::fold(&a.name))),
+        }
+        list
+    }
+
+    fn pinned(&self, p: &Pin) -> App {
+        let known = listed(p, &self.apps);
+        known.cloned().unwrap_or_else(|| App { name: p.name.clone(), id: format!("{FILE}{}", p.target) })
     }
 
     fn search(&mut self, s: &Shared) -> Result<()> {
         let query = search::fold(self.text().trim());
-        let uses = |a: &App| self.usage.count.get(&a.id).copied().unwrap_or(0);
-        self.results = if self.grid() {
-            let mut list: Vec<&App> = self.apps.iter().filter(|a| !is_noise(&a.name)).collect();
-            list.sort_by_key(|a| std::cmp::Reverse(uses(a)));
-            list.into_iter().take(COLS * ROWS).cloned().map(Entry::App).collect()
+        let before = self.height;
+        self.frame(s);
+        if self.height != before && before > 0.0 {
+            self.paint_background(s)?;
+        }
+        self.results = if let Some(home) = self.home(s) {
+            self.home_apps(s, home).into_iter().map(Entry::App).collect()
         } else {
             let mut hits: Vec<(u32, Entry)> = self
                 .apps
@@ -333,58 +473,149 @@ impl Launcher {
                 .filter(|a| !a.id.to_lowercase().ends_with(win_hooks::release::STUDIO))
                 .filter_map(|a| {
                     let score = search::score(&query, &search::fold(&a.name))?;
-                    Some((score + uses(a).min(50) * 4, Entry::App(a.clone())))
+                    Some((score + self.uses(a).min(50) * 4, Entry::App(a.clone())))
                 })
                 .collect();
             hits.extend(COMMANDS.iter().filter_map(|c| Some((c.score(&query)?, Entry::Command(*c)))));
             hits.sort_by_key(|h| std::cmp::Reverse(h.0));
-            hits.into_iter().take(LINES).map(|h| h.1).collect()
+            // Whole lines only; the margin is for rounding.
+            let lines = ((self.area.h - 16.0) / LINE_H + 0.01) as usize;
+            hits.into_iter().take(lines).map(|h| h.1).collect()
         };
         self.selected = 0;
+        self.scroll = 0.0;
         self.armed = None;
-        for e in &self.results {
-            match e {
-                Entry::App(a) => s.want_icon(&a.id, vec![format!("{APPS_FOLDER}{}", a.id)]),
-                Entry::Command(Command::Config) => {
-                    let own = crate::studio::path().or_else(|| std::env::current_exe().ok());
-                    let path = own.map(|p| p.to_string_lossy().into_owned());
-                    s.want_icon(OWN_ICON, path.into_iter().collect());
-                }
-                Entry::Command(_) => {}
-            }
+        self.arrange(s);
+        if self.results.iter().any(|e| matches!(e, Entry::Command(Command::Config))) {
+            let own = crate::studio::path().or_else(|| std::env::current_exe().ok());
+            let path = own.map(|p| p.to_string_lossy().into_owned());
+            s.want_icon(OWN_ICON, path.into_iter().collect());
         }
         self.paint(s)
     }
 
+    /// Gives each result its place.
+    fn arrange(&mut self, s: &Shared) {
+        let n = self.results.len();
+        self.letters.clear();
+        self.slots = match self.home(s) {
+            None => (0..n).map(|i| Rect::new(12.0, 8.0 + i as f32 * LINE_H, W - 24.0, LINE_H)).collect(),
+            Some(Home::List) => {
+                let mut y = 6.0;
+                let mut out = Vec::with_capacity(n);
+                for e in &self.results {
+                    let Entry::App(a) = e else { continue };
+                    let letter = initial(&a.name);
+                    if self.letters.last().is_none_or(|l| l.0 != letter) {
+                        self.letters.push((letter, y));
+                        y += LETTER_H;
+                    }
+                    out.push(Rect::new(12.0, y, W - 24.0 - INDEX_W, ROW_H));
+                    y += ROW_H;
+                }
+                out
+            }
+            Some(home) => {
+                let w = (W - 32.0) / COLS as f32;
+                // A fixed number of rows fills the space; all of them scroll.
+                let rows = ((self.area.h - 16.0) / CELL_H).round().max(1.0);
+                let h = if home == Home::All { CELL_H } else { (self.area.h - 16.0) / rows };
+                let at = |i: usize| Rect::new(16.0 + (i % COLS) as f32 * w, 8.0 + (i / COLS) as f32 * h, w, h);
+                (0..n).map(at).collect()
+            }
+        };
+    }
+
+    fn furthest(&self) -> f32 {
+        let end = self.slots.last().map_or(0.0, |r| r.y + r.h + 8.0);
+        (end - self.area.h).max(0.0)
+    }
+
+    /// Where a result is now, inside the window.
     fn slot(&self, i: usize) -> Rect {
-        if self.grid() {
-            let (w, h) = ((W - 32.0) / COLS as f32, (H - HEAD - FOOT - 16.0) / ROWS as f32);
-            Rect::new(16.0 + (i % COLS) as f32 * w, HEAD + 8.0 + (i / COLS) as f32 * h, w, h)
-        } else {
-            let h = (H - HEAD - FOOT - 16.0) / LINES as f32;
-            Rect::new(12.0, HEAD + 8.0 + i as f32 * h, W - 24.0, h)
+        let r = self.slots[i];
+        Rect::new(r.x, r.y + self.area.y - self.scroll, r.w, r.h)
+    }
+
+    fn seen(&self, r: Rect) -> bool {
+        r.y + r.h > self.area.y && r.y < self.area.y + self.area.h
+    }
+
+    pub fn wheel(&mut self, s: &Shared, delta: i32) -> Result<()> {
+        let to = (self.scroll - delta as f32 / 120.0 * 110.0).clamp(0.0, self.furthest());
+        if to != self.scroll {
+            self.scroll = to;
+            self.paint(s)?;
         }
+        Ok(())
+    }
+
+    /// The cards, on their own layer: they change every second.
+    pub fn paint_board(&mut self, s: &Shared) -> Result<()> {
+        let h = widgets::height(s.config.launcher.widgets.len());
+        if h == 0.0 || !self.query.is_empty() {
+            if let Some(old) = self.board.take() {
+                self.panel.Children()?.Remove(&old.visual)?;
+            }
+            return Ok(());
+        }
+        if self.board.is_none() {
+            let layer = s.gfx.layer(W, h, self.scale)?;
+            place(&layer.visual, 0.0, HEAD * self.scale)?;
+            push(&self.panel, &layer.visual)?;
+            self.board = Some(layer);
+        }
+        let Some(layer) = &self.board else { return Ok(()) };
+        s.gfx.draw(layer, |c| widgets::paint(s, c, W, self.load, self.over))
     }
 
     pub fn paint(&mut self, s: &Shared) -> Result<()> {
-        let layer = s.gfx.layer(W, H, self.scale)?;
-        let text = self.text();
-        s.gfx.draw(&layer, |c| {
-            c.stroke(Rect::new(0.0, 0.0, W, H), 22.0, (1.0, 1.0, 1.0, 0.14))?;
-            let font = Font { size: 21.0, semibold: false, align: Align::Left };
-            let line = Rect::new(28.0, 0.0, W - 56.0, HEAD);
-            if text.is_empty() {
-                c.text(tr("Buscar aplicaciones", "Search apps"), line, font, DIM)?;
-                c.fill(Rect::new(23.0, HEAD / 2.0 - 13.0, 2.0, 26.0), 1.0, s.accent())?;
-            } else {
-                c.text(&text, line, font, WHITE)?;
-                let x = 29.0 + s.gfx.text_width(&text, font).min(W - 58.0);
-                c.fill(Rect::new(x, HEAD / 2.0 - 13.0, 2.0, 26.0), 1.0, s.accent())?;
-            }
-            c.fill(Rect::new(0.0, HEAD, W, 1.0), 0.0, (1.0, 1.0, 1.0, 0.08))?;
+        let layer = s.gfx.layer(W, self.height, self.scale)?;
+        s.gfx.draw(&layer, |c| self.draw(s, c))?;
+        if let Some(old) = self.content.take() {
+            self.panel.Children()?.Remove(&old.visual)?;
+        }
+        push(&self.panel, &layer.visual)?;
+        self.content = Some(layer);
+        // Back on top of what was just painted.
+        if let Some(old) = self.board.take() {
+            self.panel.Children()?.Remove(&old.visual)?;
+        }
+        self.paint_board(s)?;
+        self.paint_selection(s)
+    }
 
+    fn draw(&self, s: &Shared, c: &Canvas) -> Result<()> {
+        let (h, text, grid) = (self.height, self.text(), self.grid(s));
+        c.stroke(Rect::new(0.0, 0.0, W, h), 22.0, (1.0, 1.0, 1.0, 0.14))?;
+        let font = Font { size: 21.0, semibold: false, align: Align::Left };
+        let line = Rect::new(28.0, 0.0, W - 56.0, HEAD);
+        if text.is_empty() {
+            c.text(tr("Buscar aplicaciones", "Search apps"), line, font, DIM)?;
+            c.fill(Rect::new(23.0, HEAD / 2.0 - 13.0, 2.0, 26.0), 1.0, s.accent())?;
+        } else {
+            c.text(&text, line, font, WHITE)?;
+            let x = 29.0 + s.gfx.text_width(&text, font).min(W - 58.0);
+            c.fill(Rect::new(x, HEAD / 2.0 - 13.0, 2.0, 26.0), 1.0, s.accent())?;
+        }
+        c.fill(Rect::new(0.0, HEAD, W, 1.0), 0.0, (1.0, 1.0, 1.0, 0.08))?;
+
+        c.clipped(self.area, |c| {
+            for (letter, y) in &self.letters {
+                let r = Rect::new(26.0, self.area.y + y - self.scroll, 60.0, LETTER_H);
+                if self.seen(r) {
+                    c.text(&letter.to_string(), r, Font { size: 13.0, semibold: true, align: Align::Left }, s.accent())?;
+                }
+            }
             for (i, e) in self.results.iter().enumerate() {
                 let r = self.slot(i);
+                if !self.seen(r) {
+                    continue;
+                }
+                if let Entry::App(a) = e {
+                    // Only what is on screen: there can be hundreds.
+                    s.want_icon(&a.id, vec![target(&a.id)]);
+                }
                 let (name, icon) = match e {
                     Entry::App(a) => (a.name.as_str(), s.icons.get(&a.id).and_then(|i| i.as_ref())),
                     Entry::Command(Command::Config) => {
@@ -394,7 +625,7 @@ impl Launcher {
                         (k.confirm().filter(|_| self.armed == Some(*k)).unwrap_or(k.label()), None)
                     }
                 };
-                let (at, label, font) = if self.grid() {
+                let (at, label, font) = if grid {
                     (
                         Rect::new(r.x + r.w / 2.0 - 21.0, r.y + 16.0, 42.0, 42.0),
                         Rect::new(r.x + 6.0, r.y + 66.0, r.w - 12.0, 20.0),
@@ -414,41 +645,58 @@ impl Launcher {
                 }
                 c.text(name, label, font, (1.0, 1.0, 1.0, 0.88))?;
             }
-            if self.results.is_empty() && !text.is_empty() {
-                let r = Rect::new(0.0, HEAD, W, H - HEAD - FOOT);
-                let font = Font { size: 14.0, semibold: false, align: Align::Center };
-                c.text(tr("Sin resultados", "No results"), r, font, DIM)?;
-            }
-
-            c.fill(Rect::new(0.0, H - FOOT, W, 1.0), 0.0, (1.0, 1.0, 1.0, 0.08))?;
-            for (i, k) in POWER.iter().enumerate() {
-                let r = power_button(i);
-                let armed = self.armed == Some(*k) && self.power == Some(i);
-                if armed {
-                    c.fill(r, 10.0, (0.93, 0.27, 0.27, 0.95))?;
-                } else if self.power == Some(i) {
-                    c.fill(r, 10.0, (1.0, 1.0, 1.0, 0.13))?;
-                }
-                let alpha = if self.power == Some(i) { 1.0 } else { 0.62 };
-                glyph(c, k.icon(), r, 15.0, (1.0, 1.0, 1.0, alpha))?;
-            }
-            // Says what the button under the pointer does.
-            let note = match self.power.map(|i| POWER[i]) {
-                Some(k) => k.confirm().filter(|_| self.armed == Some(k)).unwrap_or(k.label()),
-                None => tr(
-                    "Intro abre · Esc cierra · Ctrl+Mayús+Alt+R restaura Windows",
-                    "Enter opens · Esc closes · Ctrl+Shift+Alt+R restores Windows",
-                ),
-            };
-            let bright = if self.power.is_some() { (1.0, 1.0, 1.0, 0.85) } else { DIM };
-            let foot = Rect::new(28.0, H - FOOT, W - 60.0 - POWER.len() as f32 * 38.0, FOOT);
-            c.text(note, foot, Font { size: 11.5, semibold: false, align: Align::Left }, bright)        })?;
-        if let Some(old) = self.content.take() {
-            self.panel.Children()?.Remove(&old.visual)?;
+            Ok(())
+        })?;
+        for (i, (letter, _)) in self.letters.iter().enumerate() {
+            let font = Font { size: 10.0, semibold: true, align: Align::Center };
+            c.text(&letter.to_string(), self.index_spot(i), font, DIM)?;
         }
-        push(&self.panel, &layer.visual)?;
-        self.content = Some(layer);
-        self.paint_selection(s)
+        let most = self.furthest();
+        if most > 0.0 && self.letters.is_empty() {
+            let whole = self.area.h - 16.0;
+            let part = whole * self.area.h / (self.area.h + most);
+            let y = self.area.y + 8.0 + (whole - part) * self.scroll / most;
+            c.fill(Rect::new(W - 8.0, y, 3.0, part), 1.5, (1.0, 1.0, 1.0, 0.25))?;
+        }
+        if self.results.is_empty() && !text.is_empty() {
+            let r = self.area;
+            let font = Font { size: 14.0, semibold: false, align: Align::Center };
+            c.text(tr("Sin resultados", "No results"), r, font, DIM)?;
+        }
+
+        // With only the search box, one line is enough.
+        if h > HEAD + FOOT {
+            c.fill(Rect::new(0.0, h - FOOT, W, 1.0), 0.0, (1.0, 1.0, 1.0, 0.08))?;
+        }
+        for (i, k) in POWER.iter().enumerate() {
+            let r = power_button(i, h);
+            let armed = self.armed == Some(*k) && self.power == Some(i);
+            if armed {
+                c.fill(r, 10.0, (0.93, 0.27, 0.27, 0.95))?;
+            } else if self.power == Some(i) {
+                c.fill(r, 10.0, (1.0, 1.0, 1.0, 0.13))?;
+            }
+            let alpha = if self.power == Some(i) { 1.0 } else { 0.62 };
+            glyph(c, k.icon(), r, 15.0, (1.0, 1.0, 1.0, alpha))?;
+        }
+        // Says what the button under the pointer does.
+        let note = match self.power.map(|i| POWER[i]) {
+            Some(k) => k.confirm().filter(|_| self.armed == Some(k)).unwrap_or(k.label()),
+            None => tr(
+                "Intro abre · Esc cierra · Ctrl+Mayús+Alt+R restaura Windows",
+                "Enter opens · Esc closes · Ctrl+Shift+Alt+R restores Windows",
+            ),
+        };
+        let bright = if self.power.is_some() { (1.0, 1.0, 1.0, 0.85) } else { DIM };
+        let foot = Rect::new(28.0, h - FOOT, W - 60.0 - POWER.len() as f32 * 38.0, FOOT);
+        c.text(note, foot, Font { size: 11.5, semibold: false, align: Align::Left }, bright)
+    }
+
+    /// Letter of the index at the right end.
+    fn index_spot(&self, i: usize) -> Rect {
+        let h = ((self.area.h - 12.0) / self.letters.len().max(1) as f32).min(18.0);
+        let top = self.area.y + (self.area.h - h * self.letters.len() as f32) / 2.0;
+        Rect::new(W - INDEX_W - 6.0, top + i as f32 * h, INDEX_W, h)
     }
 
     fn paint_selection(&self, s: &Shared) -> Result<()> {
@@ -456,7 +704,13 @@ impl Launcher {
         if self.selected >= self.results.len() {
             return Ok(());
         }
+        // Cut where the list ends.
         let r = self.slot(self.selected);
+        let (top, bottom) = (r.y.max(self.area.y), (r.y + r.h).min(self.area.y + self.area.h));
+        if bottom - top < 8.0 {
+            return Ok(());
+        }
+        let r = Rect::new(r.x, top, r.w, bottom - top);
         let pill = s.gfx.layer(r.w, r.h, self.scale)?;
         s.gfx.draw(&pill, |c| {
             let r = Rect::new(2.0, 2.0, r.w - 4.0, r.h - 4.0);
@@ -469,6 +723,13 @@ impl Launcher {
     fn select(&mut self, s: &Shared, i: usize) -> Result<()> {
         if i < self.results.len() && i != self.selected {
             self.selected = i;
+            let r = self.slots[i];
+            let to = self.scroll.clamp(r.y + r.h + 6.0 - self.area.h, (r.y - 6.0).max(r.y + r.h + 6.0 - self.area.h)).clamp(0.0, self.furthest());
+            if to != self.scroll {
+                self.scroll = to;
+                self.armed = None;
+                return self.paint(s);
+            }
             // Moving away takes back the first press.
             if self.armed.take().is_some() {
                 return self.paint(s);
@@ -481,15 +742,16 @@ impl Launcher {
     /// Returns a command for the app to run, if one was chosen.
     pub fn key(&mut self, s: &Shared, vk: u16) -> Result<Option<Command>> {
         let i = self.selected;
-        let step = if self.grid() { COLS } else { 1 };
+        let grid = self.grid(s);
+        let step = if grid { COLS } else { 1 };
         match VIRTUAL_KEY(vk) {
             VK_ESCAPE => self.hide(s)?,
             VK_RETURN => return self.run(s, i),
             VK_DOWN => self.select(s, i + step)?,
             VK_UP => self.select(s, i.saturating_sub(step))?,
             VK_TAB => self.select(s, i + 1)?,
-            VK_RIGHT if self.grid() => self.select(s, i + 1)?,
-            VK_LEFT if self.grid() => self.select(s, i.saturating_sub(1))?,
+            VK_RIGHT if grid => self.select(s, i + 1)?,
+            VK_LEFT if grid => self.select(s, i.saturating_sub(1))?,
             _ => {}
         }
         Ok(None)
@@ -511,7 +773,7 @@ impl Launcher {
 
     fn hit(&self, x: i32, y: i32) -> Option<usize> {
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
-        (0..self.results.len()).find(|i| self.slot(*i).contains(x, y))
+        self.area.contains(x, y).then(|| (0..self.results.len()).find(|i| self.slot(*i).contains(x, y))).flatten()
     }
 
     pub fn mouse(&mut self, s: &Shared, x: i32, y: i32) -> Result<()> {
@@ -523,15 +785,28 @@ impl Launcher {
             self.armed = None;
             self.paint(s)?;
         }
+        let at = (x as f32 / self.scale, y as f32 / self.scale - HEAD);
+        let over = self.board.as_ref().map(|_| at).filter(|p| p.1 >= 0.0 && p.1 < self.area.y - HEAD);
+        if over != self.over {
+            self.over = over;
+            self.paint_board(s)?;
+        }
         match self.hit(x, y) {
+            // Half-hidden rows wait for the wheel instead of making the list jump.
+            Some(i) if moved && !self.whole(i) => Ok(()),
             Some(i) if moved => self.select(s, i),
             _ => Ok(()),
         }
     }
 
+    fn whole(&self, i: usize) -> bool {
+        let r = self.slot(i);
+        r.y >= self.area.y && r.y + r.h <= self.area.y + self.area.h + 0.5
+    }
+
     fn power_at(&self, x: i32, y: i32) -> Option<usize> {
         let (x, y) = (x as f32 / self.scale, y as f32 / self.scale);
-        (0..POWER.len()).find(|i| power_button(*i).contains(x, y))
+        (0..POWER.len()).find(|i| power_button(*i, self.height).contains(x, y))
     }
 
     /// True once it may go ahead: the serious ones need a second press.
@@ -553,6 +828,21 @@ impl Launcher {
             self.chose = true;
             self.hide(s)?;
             return Ok(Some(POWER[i]));
+        }
+        let (fx, fy) = (x as f32 / self.scale, y as f32 / self.scale);
+        if self.board.is_some() && fy < self.area.y {
+            let chosen = widgets::click(s, W, fx, fy - HEAD);
+            // The buttons of the music leave it open.
+            if chosen.is_some_and(|c| !matches!(c, Command::Song(_))) {
+                self.chose = true;
+                self.hide(s)?;
+            }
+            return Ok(chosen);
+        }
+        if let Some(i) = (0..self.letters.len()).find(|i| self.index_spot(*i).contains(fx, fy)) {
+            self.scroll = self.letters[i].1.min(self.furthest());
+            self.paint(s)?;
+            return Ok(None);
         }
         match self.hit(x, y) {
             Some(i) => self.run(s, i),
@@ -576,16 +866,42 @@ impl Launcher {
                 if let Ok(text) = toml::to_string(&self.usage) {
                     let _ = files::write_atomic(&usage_path(), &text);
                 }
-                open(format!("{APPS_FOLDER}{}", a.id));
+                open(target(&a.id));
                 Ok(None)
             }
         }
     }
 }
 
-fn power_button(i: usize) -> Rect {
+/// The entry of a pinned app in the list of all of them.
+fn listed<'a>(p: &Pin, apps: &'a [App]) -> Option<&'a App> {
+    let id = p.target.strip_prefix(APPS_FOLDER).unwrap_or(&p.key).to_lowercase();
+    let file = id.rsplit('\\').next().unwrap_or_default();
+    let tail = format!("\\{file}");
+    let same = |a: &&App| a.id.eq_ignore_ascii_case(&id);
+    apps.iter().find(same).or_else(|| {
+        // Explorer goes by another name there.
+        apps.iter().find(|a| match file {
+            "explorer.exe" => a.id == "Microsoft.Windows.Explorer",
+            _ => file.ends_with(".exe") && a.id.to_lowercase().ends_with(&tail),
+        })
+    })
+}
+
+/// What to open for an app of the list.
+fn target(id: &str) -> String {
+    id.strip_prefix(FILE).map_or_else(|| format!("{APPS_FOLDER}{id}"), str::to_string)
+}
+
+/// Letter an app goes under; `#` for numbers and symbols.
+fn initial(name: &str) -> char {
+    let first = search::fold(name.trim()).chars().next().unwrap_or('#');
+    if first.is_alphabetic() { first.to_uppercase().next().unwrap_or(first) } else { '#' }
+}
+
+fn power_button(i: usize, h: f32) -> Rect {
     let x = W - 18.0 - (POWER.len() - i) as f32 * 38.0 + 6.0;
-    Rect::new(x, H - FOOT + (FOOT - POWER_SIZE) / 2.0, POWER_SIZE, POWER_SIZE)
+    Rect::new(x, h - FOOT + (FOOT - POWER_SIZE) / 2.0, POWER_SIZE, POWER_SIZE)
 }
 
 fn usage_path() -> std::path::PathBuf {
@@ -648,6 +964,25 @@ mod tests {
         }
         assert_eq!(steady_pin(&pin("G", r"C:\G\app-4.0.1\G.exe"), &apps).target, r"C:\G\app-*\G.exe");
         assert_eq!(steady_pin(&claude, &apps), claude);
+    }
+
+    #[test]
+    fn pins_are_found_among_all_the_apps() {
+        let app = |id: &str| App { name: id.into(), id: id.into() };
+        let apps = [app("Microsoft.Windows.Explorer"), app(r"{6D80}\Yap\yapfast.exe"), app("Claude_abc!Claude")];
+        let pin = |key: &str, target: &str| Pin { name: "x".into(), key: key.into(), target: target.into() };
+        let id = |p: Pin| listed(&p, &apps).map(|a| a.id.as_str());
+        assert_eq!(id(pin(r"C:\Windows\explorer.exe", r"C:\Windows\explorer.exe")), Some("Microsoft.Windows.Explorer"));
+        assert_eq!(id(pin(r"C:\a\Yapfast.exe", r"C:\a\Yapfast.exe")), Some(r"{6D80}\Yap\yapfast.exe"));
+        assert_eq!(id(pin("k", r"shell:AppsFolder\Claude_abc!Claude")), Some("Claude_abc!Claude"));
+        assert_eq!(id(pin(r"C:\a\other.exe", r"C:\a\other.exe")), None);
+    }
+
+    #[test]
+    fn letters_and_targets() {
+        assert_eq!(["Ábaco", "7-Zip", " brave", "", "Ñu"].map(initial), ['A', '#', 'B', '#', 'N']);
+        assert_eq!(target("a!b"), "shell:AppsFolder\\a!b");
+        assert_eq!(target(r"file:C:\x.exe"), r"C:\x.exe");
     }
 
     #[test]

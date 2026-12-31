@@ -5,7 +5,7 @@ use windows::{
     core::{HSTRING, PCWSTR},
     Win32::{
         Foundation::SYSTEMTIME,
-        Globalization::{GetDateFormatEx, ENUM_DATE_FORMATS_FLAGS},
+        Globalization::{GetDateFormatEx, GetLocaleInfoEx, ENUM_DATE_FORMATS_FLAGS, LOCALE_IFIRSTDAYOFWEEK},
         System::SystemInformation::GetLocalTime,
     },
 };
@@ -42,6 +42,46 @@ pub fn widest(c: &Clock) -> &'static str {
 /// How a date pattern looks today.
 pub fn sample(pattern: &str) -> String {
     date(pattern, &unsafe { GetLocalTime() })
+}
+
+/// The current month, to draw a calendar.
+#[derive(Debug, PartialEq)]
+pub struct Month {
+    /// "diciembre de 2026"
+    pub title: String,
+    /// Column of day 1, from 0.
+    pub first: u32,
+    pub days: u32,
+    pub today: u32,
+    /// Two letters for each day of the week, in the user's order.
+    pub heads: [String; 7],
+}
+
+pub fn month() -> Month {
+    let mut text = [0u16; 8];
+    // "0" is Monday and "6", Sunday.
+    let n = unsafe { GetLocaleInfoEx(PCWSTR::null(), LOCALE_IFIRSTDAYOFWEEK, Some(&mut text)) };
+    let start = if n > 0 { (text[0] as u32).wrapping_sub('0' as u32) % 7 } else { 0 };
+    month_of(&unsafe { GetLocalTime() }, start)
+}
+
+fn month_of(t: &SYSTEMTIME, start: u32) -> Month {
+    let (year, month) = (t.wYear as u32, t.wMonth as u32);
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    let days = match month {
+        2 => 28 + leap as u32,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    // Windows counts from Sunday; from here on, 0 is Monday.
+    let today = (t.wDayOfWeek as u32 + 6) % 7;
+    let first = (today + 35 - (t.wDay as u32 - 1)) % 7;
+    let heads = std::array::from_fn(|i| {
+        // 1 January 2024 was a Monday.
+        let day = SYSTEMTIME { wYear: 2024, wMonth: 1, wDay: ((i as u32 + start) % 7 + 1) as u16, ..Default::default() };
+        date("ddd", &day).chars().filter(|c| c.is_alphabetic()).take(2).collect()
+    });
+    Month { title: date("MMMM yyyy", t), first: (first + 7 - start) % 7, days, today: t.wDay as u32, heads }
 }
 
 fn time(c: &Clock, t: &SYSTEMTIME) -> String {
@@ -104,6 +144,18 @@ mod tests {
         assert_eq!(date("dd/MM/yyyy", &at(0, 0, 0)), "31/12/2026");
         assert_eq!((date("", &at(0, 0, 0)), date("  ", &at(0, 0, 0))), (String::new(), String::new()));
         assert!(date(&"d ".repeat(500), &at(0, 0, 0)).starts_with("31 31"));
+    }
+
+    #[test]
+    fn calendar() {
+        // Thursday, 31 December 2026: the month began on a Tuesday.
+        let t = SYSTEMTIME { wDayOfWeek: 4, ..at(0, 0, 0) };
+        let m = month_of(&t, 0);
+        assert_eq!((m.first, m.days, m.today), (1, 31, 31));
+        assert_eq!(month_of(&t, 6).first, 2, "weeks from Sunday");
+        assert_eq!(month_of(&t, 6).heads[1], m.heads[0]);
+        let days = |y, mo| month_of(&SYSTEMTIME { wYear: y, wMonth: mo, wDay: 1, ..Default::default() }, 0).days;
+        assert_eq!([days(2024, 2), days(2026, 2), days(2100, 2), days(2026, 4)], [29, 28, 28, 30]);
     }
 
     #[test]
