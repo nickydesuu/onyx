@@ -2,6 +2,11 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.6.1
+
+- New logo, in the programs, the start button and the project page.
+- After an update, Windows shows the new icon in its searches at once instead of keeping the old one.
+
 ## 0.6.0
 
 - A second kind of bar: a floating capsule of brighter glass, with a big centred clock. Choose it in Onyx Studio, under Displays.

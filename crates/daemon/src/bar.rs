@@ -324,7 +324,8 @@ impl Bar {
     }
 
     fn item(&self, s: &Shared, key: String) -> Result<Item> {
-        let size = self.rule.icon_size;
+        // The logo is wide and thin, so the start button has room to spare.
+        let size = self.rule.icon_size + if key.is_empty() { self.start_room() * 2.0 } else { 0.0 };
         let icon = s.gfx.layer(size, size, self.monitor.scale)?;
         let half = size * self.monitor.scale / 2.0;
         shell_ui::center(&icon.visual, half, half)?;
@@ -332,17 +333,25 @@ impl Bar {
         Ok(Item { key, windows: Vec::new(), icon, drawn: false })
     }
 
+    /// Extra space on each side of the start button, inside its own cell.
+    fn start_room(&self) -> f32 {
+        (self.rule.icon_size * 0.2).min(self.rule.spacing / 2.0 + 1.0)
+    }
+
     fn draw_launcher_button(&mut self, s: &Shared) -> Result<()> {
         let n = self.rule.icon_size;
         let picture = s.start_picture();
+        let room = self.start_room();
+        let logo = s.config.launcher.icon == StartIcon::Onyx;
+        let r = if logo { Rect::new(0.0, 0.0, n + room * 2.0, n + room * 2.0) } else { Rect::new(room, room, n, n) };
         s.gfx.draw(&self.items[0].icon, |c| match &picture {
             Some(Some(bmp)) => {
-                c.image(bmp, Rect::new(0.0, 0.0, n, n));
+                c.image(bmp, r);
                 Ok(())
             }
             // Still loading.
             Some(None) => Ok(()),
-            None => paint_start(c, s.config.launcher.icon, n, s.accent()),
+            None => c.shifted(room, room, |c| paint_start(c, s.config.launcher.icon, n, s.accent())),
         })?;
         self.items[0].drawn = !matches!(picture, Some(None));
         Ok(())
@@ -607,7 +616,9 @@ impl Bar {
 
     /// Relative to the group of apps.
     fn icon_pos(&self, i: usize) -> (f32, f32) {
-        (i as f32 * Self::cell(&self.rule) + self.rule.spacing / 2.0, (self.rule.height - self.rule.icon_size) / 2.0 - 1.5)
+        let room = if i == 0 { self.start_room() } else { 0.0 };
+        let x = i as f32 * Self::cell(&self.rule) + self.rule.spacing / 2.0;
+        (x - room, (self.rule.height - self.rule.icon_size) / 2.0 - 1.5 - room)
     }
 
     /// Marks under the apps that are open.
@@ -739,7 +750,8 @@ impl Bar {
         c.stroke(r, f.radius, (1.0, 1.0, 1.0, theme.border))?;
         for (i, item) in self.items.iter().enumerate() {
             let (x, y) = self.icon_pos(i);
-            let at = Rect::new(f.apps_x - f.x + x, y, self.rule.icon_size, self.rule.icon_size);
+            let side = self.rule.icon_size + if i == 0 { self.start_room() * 2.0 } else { 0.0 };
+            let at = Rect::new(f.apps_x - f.x + x, y, side, side);
             let start = s.start_picture().flatten();
             match if i == 0 { start.as_ref() } else { s.icons.get(&item.key).and_then(|i| i.as_ref()) } {
                 Some(bmp) => c.image(bmp, at),
@@ -801,7 +813,7 @@ impl Bar {
         let left = (x - d.grab).clamp(first as f32 * cell, last as f32 * cell);
         let to = (left / cell).round() as usize;
         let (from, moved) = (d.from, std::mem::replace(&mut d.to, to) != to);
-        let y = self.icon_pos(0).1;
+        let y = self.icon_pos(from).1;
         place(&self.items[from].icon.visual, (left + self.rule.spacing / 2.0) * k, y * k)?;
         if moved {
             for (i, item) in self.items.iter().enumerate().filter(|(i, _)| *i != from) {

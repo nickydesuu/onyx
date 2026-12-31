@@ -23,6 +23,9 @@ const PICTURE_PX: u32 = 128;
 const LOGO_PX: u32 = 192;
 const COVER_PX: u32 = 320;
 const LOGO: &[u8] = include_bytes!("mark.png");
+/// Icon of our own programs. Windows can take a while to notice a new one.
+const TILE: &[u8] = include_bytes!("tile.png");
+const OURS: &str = "\\onyx-studio.exe";
 
 pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
 
@@ -99,6 +102,9 @@ impl Loader {
 }
 
 fn icon(source: &str, size: u32) -> Result<Vec<u8>> {
+    if source.to_lowercase().ends_with(OURS) {
+        return from_memory(TILE, size, false);
+    }
     unsafe {
         let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(source), None)?;
         let side = size as i32;
@@ -240,8 +246,9 @@ mod tests {
     fn the_logo_takes_the_color_of_the_text() {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         let red = logo((1.0, 0.0, 0.0)).unwrap();
-        let solid = red.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).count();
-        assert!(solid > 5000 && red.as_chunks::<4>().0.iter().all(|p| p[0] == 0 && p[1] == 0 && p[2] == p[3]));
+        let area: usize = red.as_chunks::<4>().0.iter().map(|p| p[3] as usize).sum::<usize>() / 255;
+        assert!(area > 1000, "only {area} pixels");
+        assert!(red.as_chunks::<4>().0.iter().all(|p| p[0] == 0 && p[1] == 0 && p[2] == p[3]));
         assert_eq!(red[3], 0, "no background");
     }
 

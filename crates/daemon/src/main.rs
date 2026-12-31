@@ -11,7 +11,7 @@ mod status;
 mod studio;
 mod win;
 
-use win_hooks::{autostart, signal::Presence, taskbar};
+use win_hooks::{autostart, signal::Presence, start_menu, taskbar};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 
 fn main() {
@@ -38,6 +38,10 @@ fn run() {
         autostart::on_start(&exe, &app::config_path());
     }
     studio::install();
+    if let Ok(exe) = std::env::current_exe() {
+        let seen = shell_core::files::home().join("icons.txt");
+        start_menu::refresh_icons(&exe, env!("CARGO_PKG_VERSION"), &seen);
+    }
     // A leftover journal means the last run was cut short: start from a clean
     // Windows so the original state is never lost.
     if shell_core::journal::Journal::read().is_some() {

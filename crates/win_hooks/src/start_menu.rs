@@ -9,7 +9,10 @@ use windows::{
         System::Com::{
             CoCreateInstance, CoInitializeEx, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
         },
-        UI::Shell::{IShellLinkW, ShellLink},
+        UI::Shell::{
+            IShellLinkW, SHChangeNotify, ShellLink, SHCNE_ASSOCCHANGED, SHCNE_UPDATEITEM, SHCNF_FLUSH, SHCNF_IDLIST,
+            SHCNF_PATHW,
+        },
     },
 };
 
@@ -28,6 +31,29 @@ pub fn add(program: &Path) -> bool {
     let Some(at) = shortcut().filter(|_| studio.exists()) else { return false };
     // Its own thread, to leave alone how the caller uses COM.
     std::thread::spawn(move || write(&studio, &at).is_ok()).join().unwrap_or(false)
+}
+
+/// Windows keeps the pictures of programs and does not notice when an update
+/// brings another one. Tells it once per version, which `seen` remembers.
+pub fn refresh_icons(program: &Path, version: &str, seen: &Path) {
+    if std::fs::read_to_string(seen).is_ok_and(|v| v == version) {
+        return;
+    }
+    let _ = std::fs::write(seen, version);
+    let files = [Some(program.to_path_buf()), Some(program.with_file_name(STUDIO)), shortcut()];
+    std::thread::spawn(move || {
+        // Right after the files change, Explorer can read the old one again.
+        for wait in [0, 5, 20] {
+            std::thread::sleep(std::time::Duration::from_secs(wait));
+            unsafe {
+                for file in files.iter().flatten() {
+                    let path = HSTRING::from(file.as_path());
+                    SHChangeNotify(SHCNE_UPDATEITEM, SHCNF_PATHW | SHCNF_FLUSH, Some(path.as_ptr() as *const _), None);
+                }
+                SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, None, None);
+            }
+        }
+    });
 }
 
 pub fn remove() -> bool {
