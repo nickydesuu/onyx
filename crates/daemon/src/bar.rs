@@ -324,7 +324,7 @@ impl Bar {
     }
 
     fn item(&self, s: &Shared, key: String) -> Result<Item> {
-        // The logo is wide and thin, so the start button has room to spare.
+        // The logo has no background, so it is drawn a bit bigger than an app.
         let size = self.rule.icon_size + if key.is_empty() { self.start_room() * 2.0 } else { 0.0 };
         let icon = s.gfx.layer(size, size, self.monitor.scale)?;
         let half = size * self.monitor.scale / 2.0;
@@ -335,7 +335,7 @@ impl Bar {
 
     /// Extra space on each side of the start button, inside its own cell.
     fn start_room(&self) -> f32 {
-        (self.rule.icon_size * 0.2).min(self.rule.spacing / 2.0 + 1.0)
+        (self.rule.icon_size * 0.06).min(self.rule.spacing / 2.0 + 1.0)
     }
 
     fn draw_launcher_button(&mut self, s: &Shared) -> Result<()> {

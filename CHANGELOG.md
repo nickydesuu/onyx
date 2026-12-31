@@ -2,6 +2,10 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.6.2
+
+- New round logo, in the programs, the start button and the project page.
+
 ## 0.6.1
 
 - New logo, in the programs, the start button and the project page.
