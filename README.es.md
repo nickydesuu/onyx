@@ -34,7 +34,7 @@ Si nada responde, abre el Administrador de tareas (`Ctrl+Mayús+Esc`) y reinicia
 
 ## Instalar
 
-Descarga `onyx.exe` y `onyx-studio.exe` de [Releases](https://github.com/nickydesuu/onyx/releases/latest), ponlos juntos en una carpeta tuya y abre `onyx.exe`. Si solo descargas `onyx.exe`, te ofrece conseguir el otro. Los programas no están firmados, así que Windows puede mostrar un aviso la primera vez. Desde entonces Onyx se abre con Windows; puedes apagarlo en la página Comportamiento del configurador.
+Descarga `onyx.exe` de [Releases](https://github.com/nickydesuu/onyx/releases/latest), ponlo en una carpeta tuya y ábrelo. La primera vez descarga el configurador (`onyx-studio.exe`) en la misma carpeta; déjalos juntos. Los programas no están firmados, así que Windows puede mostrar un aviso la primera vez. Desde entonces Onyx se abre con Windows; puedes apagarlo en la página Comportamiento del configurador.
 
 Para actualizar, abre el configurador y ve a **Actualizaciones**.
 

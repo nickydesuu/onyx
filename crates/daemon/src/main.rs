@@ -34,13 +34,10 @@ fn main() {
 fn run() {
     let Some(_presence) = Presence::daemon() else { return };
     log::start();
-    let new = !app::config_path().exists();
     if let Ok(exe) = std::env::current_exe() {
         autostart::on_start(&exe, &app::config_path());
     }
-    if new && studio::path().is_none() {
-        studio::open();
-    }
+    studio::install();
     // A leftover journal means the last run was cut short: start from a clean
     // Windows so the original state is never lost.
     if shell_core::journal::Journal::read().is_some() {

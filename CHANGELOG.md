@@ -4,7 +4,7 @@ Each section becomes the notes of its release, shown in Onyx Studio before updat
 
 ## 0.4.9
 
-- If one of the two programs is missing, Onyx offers to download it. Before, searching for Onyx without `onyx-studio.exe` tried to open the settings file, and Windows did not know what to open it with.
+- Downloading `onyx.exe` is now enough: it gets Onyx Studio by itself the first time it opens. Before, without `onyx-studio.exe` next to it, searching for Onyx tried to open the settings file, and Windows did not know what to open it with.
 
 ## 0.4.8
 
