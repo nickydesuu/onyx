@@ -41,7 +41,7 @@ pub use windows::UI::Composition::{ContainerVisual, SpriteVisual};
 
 pub type Rgba = (f32, f32, f32, f32);
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Rect {
     pub x: f32,
     pub y: f32,
@@ -216,6 +216,44 @@ impl Gfx {
         }
     }
 
+    /// Draws in memory instead of on the screen: premultiplied BGRA.
+    pub fn snapshot(&self, w: f32, h: f32, scale: f32, f: impl FnOnce(&Canvas) -> Result<()>) -> Result<(u32, u32, Vec<u8>)> {
+        let size = D2D_SIZE_U { width: (w * scale).ceil() as u32, height: (h * scale).ceil() as u32 };
+        let format = D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED };
+        let new = |options| unsafe {
+            let how = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: format,
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: options,
+                ..Default::default()
+            };
+            self.d2d.CreateBitmap(size, None, 0, &how)
+        };
+        unsafe {
+            let target = new(D2D1_BITMAP_OPTIONS_TARGET)?;
+            let copy = new(D2D1_BITMAP_OPTIONS_CPU_READ | D2D1_BITMAP_OPTIONS_CANNOT_DRAW)?;
+            self.d2d.SetTarget(&target);
+            self.d2d.BeginDraw();
+            self.d2d.SetTransform(&Matrix3x2 { M11: scale, M12: 0.0, M21: 0.0, M22: scale, M31: 0.0, M32: 0.0 });
+            self.d2d.Clear(Some(&D2D1_COLOR_F::default()));
+            self.d2d.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let drawn = f(&Canvas { ctx: &self.d2d, gfx: self });
+            let ended = self.d2d.EndDraw(None, None);
+            self.d2d.SetTarget(None);
+            drawn.and(ended)?;
+            copy.CopyFromBitmap(None, &target, None)?;
+            let map = copy.Map(D2D1_MAP_OPTIONS_READ)?;
+            let row = size.width as usize * 4;
+            let mut out = Vec::with_capacity(row * size.height as usize);
+            for y in 0..size.height as usize {
+                out.extend_from_slice(std::slice::from_raw_parts(map.bits.add(y * map.pitch as usize), row));
+            }
+            copy.Unmap()?;
+            Ok((size.width, size.height, out))
+        }
+    }
+
     /// `pixels` is premultiplied BGRA, top row first.
     pub fn bitmap(&self, pixels: &[u8], width: u32, height: u32) -> Result<Bitmap> {
         assert_eq!(pixels.len(), (width * height * 4) as usize);
@@ -301,9 +339,28 @@ impl Gfx {
         v.StartAnimation(h!("Opacity"), &a)
     }
 
+    /// Stretches `v` from `from` (0 to 1) to its whole width in `left`, or
+    /// leaves it still. Windows moves it, so it costs nothing here.
+    pub fn fill_up(&self, v: &SpriteVisual, from: f32, left: Option<std::time::Duration>) -> Result<()> {
+        v.StopAnimation(h!("Scale.X"))?;
+        v.SetScale(Vector3 { X: from, Y: 1.0, Z: 1.0 })?;
+        let Some(left) = left.filter(|l| !l.is_zero()) else { return Ok(()) };
+        let a = self.compositor.CreateScalarKeyFrameAnimation()?;
+        let steady = self.compositor.CreateLinearEasingFunction()?;
+        a.InsertKeyFrame(0.0, from)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, 1.0, &steady)?;
+        a.SetDuration(TimeSpan { Duration: (left.as_nanos() / 100) as i64 })?;
+        v.StartAnimation(h!("Scale.X"), &a)
+    }
+
     fn millis(&self, ms: i64) -> TimeSpan {
         TimeSpan { Duration: (ms as f32 * 10_000.0 * self.time_scale) as i64 }
     }
+}
+
+/// Whether dark symbols are easier to see on it than white ones.
+pub fn is_bright((r, g, b, _): Rgba) -> bool {
+    0.299 * r + 0.587 * g + 0.114 * b > 0.72
 }
 
 /// Moves without animating, cancelling any animation in progress.
@@ -421,6 +478,44 @@ impl Canvas<'_> {
         unsafe {
             self.ctx.DrawBitmap(bmp, Some(&r.d2d()), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None)
         };
+    }
+
+    /// Runs `f` with everything moved by `x` and `y`.
+    pub fn shifted(&self, x: f32, y: f32, f: impl FnOnce(&Canvas) -> Result<()>) -> Result<()> {
+        unsafe {
+            let mut before = Matrix3x2::default();
+            self.ctx.GetTransform(&mut before);
+            let moved = Matrix3x2 { M31: before.M31 + x * before.M11, M32: before.M32 + y * before.M22, ..before };
+            self.ctx.SetTransform(&moved);
+            let done = f(self);
+            self.ctx.SetTransform(&before);
+            done
+        }
+    }
+
+    /// Fills `r` with the middle of the picture, without stretching it.
+    pub fn picture(&self, bmp: &Bitmap, r: Rect, radius: f32, opacity: f32) -> Result<()> {
+        unsafe {
+            let size = bmp.GetSize();
+            let k = (r.w / size.width).max(r.h / size.height);
+            let place = Matrix3x2 {
+                M11: k,
+                M12: 0.0,
+                M21: 0.0,
+                M22: k,
+                M31: r.x + (r.w - size.width * k) / 2.0,
+                M32: r.y + (r.h - size.height * k) / 2.0,
+            };
+            let how = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+                extendModeX: D2D1_EXTEND_MODE_CLAMP,
+                extendModeY: D2D1_EXTEND_MODE_CLAMP,
+                interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+            };
+            let brush = self.ctx.CreateBitmapBrush(bmp, Some(&how), Some(&D2D1_BRUSH_PROPERTIES { opacity, transform: place }))?;
+            let rr = D2D1_ROUNDED_RECT { rect: r.d2d(), radiusX: radius, radiusY: radius };
+            self.ctx.FillRoundedRectangle(&rr, &brush);
+        }
+        Ok(())
     }
 
     pub fn text(&self, text: &str, r: Rect, font: Font, color: Rgba) -> Result<()> {

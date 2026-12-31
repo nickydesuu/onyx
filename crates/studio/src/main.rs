@@ -7,9 +7,10 @@ mod system;
 mod update;
 
 use shell_core::{
-    config::{BarRule, Clock, Config, Extra, GameMode, Speed, StartIcon, StatusArea, Style, Theme, AUTO},
+    config::{BarRule, Clock, Config, Extra, GameMode, Panel, Player, Source, Speed, StartIcon, StatusArea, Style, Theme, AUTO},
     files,
     lang::{self, tr, Language},
+    presets::PRESETS,
 };
 use slint::{Color, ComponentHandle, Model, ModelRc, Timer, TimerMode, VecModel};
 use std::{
@@ -32,6 +33,8 @@ slint::include_modules!();
 
 const LANGUAGES: [Language; 3] = [Language::Auto, Language::Es, Language::En];
 const SPEEDS: [Speed; 4] = [Speed::Slow, Speed::Normal, Speed::Fast, Speed::Off];
+
+const STYLES: [Style; 3] = [Style::Dock, Style::Capsule, Style::Edge];
 
 /// In the order of the drawings in widgets.slint.
 const START_ICONS: [StartIcon; 8] = [
@@ -193,6 +196,27 @@ fn main() -> Result<(), slint::PlatformError> {
             cfg.set_start_image(path.into());
             cfg.set_start_icon(START_ICONS.len() as i32 - 1);
             cfg.invoke_edited();
+        }
+    });
+    cfg.on_panel_theme_clicked({
+        let (window, state, save_soon) = (window.as_weak(), state.clone(), save_soon.clone());
+        move |i| {
+            let Some(window) = window.upgrade() else { return };
+            let mut state = state.borrow_mut();
+            let Some(preset) = PRESETS.get(i as usize) else { return };
+            let chosen = &mut state.config.panel.themes;
+            if chosen.iter().any(|n| n == preset.name) {
+                chosen.retain(|n| n != preset.name);
+            } else {
+                // The one that has been there the longest leaves.
+                if chosen.len() >= Panel::THEMES {
+                    chosen.remove(0);
+                }
+                chosen.push(preset.name.into());
+            }
+            show_panel_themes(&window, &state.config.panel);
+            window.global::<Cfg>().set_dirty(state.config != state.original);
+            save_soon();
         }
     });
     cfg.on_tray_changed({
@@ -465,6 +489,11 @@ fn show_picture(window: &Studio, path: &str) {
     }
 }
 
+fn show_panel_themes(window: &Studio, p: &Panel) {
+    let on: Vec<bool> = PRESETS.iter().map(|t| p.themes.iter().any(|n| n == t.name)).collect();
+    window.global::<Cfg>().set_panel_themes(ModelRc::new(VecModel::from(on)));
+}
+
 /// Background programs that are running, and whether they are on the bar.
 fn list_tray(window: &Studio, s: &mut State) {
     let found = tray::programs();
@@ -525,6 +554,21 @@ fn show(window: &Studio, s: &State) {
     cfg.set_show_power(has(Extra::Power));
     cfg.set_show_battery(has(Extra::Battery));
     cfg.set_show_bluetooth(has(Extra::Bluetooth));
+    cfg.set_show_control(has(Extra::Control));
+    cfg.set_show_desktop(has(Extra::Desktop));
+
+    let player = &s.config.player;
+    cfg.set_player_on(player.enabled);
+    cfg.set_player_any(player.source == Source::Any);
+    cfg.set_player_hides_clock(player.hide_clock);
+    cfg.set_player_cover(player.cover);
+    cfg.set_player_width(player.width);
+    let panel = &s.config.panel;
+    cfg.set_panel_connections(panel.connections);
+    cfg.set_panel_volume(panel.volume);
+    cfg.set_panel_brightness(panel.brightness);
+    cfg.set_panel_music(panel.music);
+    show_panel_themes(window, panel);
 
     cfg.set_speed(SPEEDS.iter().position(|v| *v == s.config.motion.speed).unwrap_or(1) as i32);
     cfg.set_win_key(s.config.launcher.win_key);
@@ -537,7 +581,7 @@ fn show(window: &Studio, s: &State) {
     if let Some(d) = s.monitors.get(s.current) {
         let rule = s.config.rule(&d.device_path, d.primary);
         cfg.set_enabled(rule.enabled);
-        cfg.set_dock(rule.style == Style::Dock);
+        cfg.set_bar_style(STYLES.iter().position(|v| *v == rule.style).unwrap_or(0) as i32);
         cfg.set_auto_hide(rule.auto_hide);
         cfg.set_stretch(rule.stretch);
         cfg.set_height(rule.height);
@@ -592,16 +636,33 @@ fn read(window: &Studio, s: &mut State) {
         Extra::Power => cfg.get_show_power(),
         Extra::Battery => cfg.get_show_battery(),
         Extra::Bluetooth => cfg.get_show_bluetooth(),
+        Extra::Control => cfg.get_show_control(),
+        Extra::Desktop => cfg.get_show_desktop(),
     });
     s.config.status =
         StatusArea { network: cfg.get_show_network(), volume: cfg.get_show_volume(), extra: extra.collect() };
+    s.config.player = Player {
+        enabled: cfg.get_player_on(),
+        source: if cfg.get_player_any() { Source::Any } else { Source::Spotify },
+        hide_clock: cfg.get_player_hides_clock(),
+        cover: cfg.get_player_cover(),
+        width: cfg.get_player_width(),
+    };
+    s.config.panel = Panel {
+        connections: cfg.get_panel_connections(),
+        volume: cfg.get_panel_volume(),
+        brightness: cfg.get_panel_brightness(),
+        music: cfg.get_panel_music(),
+        // Kept up to date by its own callback.
+        themes: s.config.panel.themes.clone(),
+    };
     s.config.menu.enabled = cfg.get_menu();
     s.config.games.mode = if cfg.get_game_mode() == 1 { GameMode::Off } else { GameMode::Quiet };
     s.config.language = LANGUAGES[(cfg.get_language().max(0) as usize).min(2)];
     let Some(d) = s.monitors.get(s.current) else { return };
     let rule = BarRule {
         enabled: cfg.get_enabled(),
-        style: if cfg.get_dock() { Style::Dock } else { Style::Edge },
+        style: STYLES[(cfg.get_bar_style().max(0) as usize).min(STYLES.len() - 1)],
         auto_hide: cfg.get_auto_hide(),
         stretch: cfg.get_stretch(),
         height: cfg.get_height(),
@@ -631,35 +692,17 @@ fn displays() -> (Vec<Display>, Vec<MonitorInfo>) {
 }
 
 fn presets() -> Vec<Preset> {
-    [
-        ("Midnight Glass", true, 0.62, 18.0, "#a78bfa", "#000000"),
-        ("OLED Pure Black", false, 1.0, 18.0, "#f5f5f5", "#000000"),
-        ("Cupertino Frost", true, 0.34, 20.0, "#0a84ff", "#000000"),
-        ("Minimal Pill", true, 0.78, 40.0, "#34d399", "#000000"),
-        ("Compact Pro", false, 1.0, 8.0, "#fb923c", "#000000"),
-        ("Rosé", true, 0.5, 24.0, "#fb7185", "#000000"),
-        ("Deep Ocean", true, 0.72, 20.0, "#38bdf8", "#0b1f3a"),
-        ("Forest", true, 0.74, 18.0, "#a3e635", "#14301b"),
-        ("Nebula", true, 0.7, 26.0, "#e879f9", "#2a0f3d"),
-        ("Ember", true, 0.76, 16.0, "#f97316", "#3a1408"),
-        ("Dracula", false, 1.0, 14.0, "#f472b6", "#282a36"),
-        ("Nordic", false, 1.0, 14.0, "#38bdf8", "#3b4252"),
-        ("Daylight", true, 0.8, 20.0, "#0a84ff", "#f5f5f7"),
-        ("Sakura", true, 0.82, 28.0, "#ec4899", "#fde8ef"),
-        ("Paper", false, 1.0, 12.0, "#b45309", "#fdf6e3"),
-    ]
-    .into_iter()
-    .map(|(name, glass, tint, radius, hex, background)| Preset {
-        name: name.into(),
-        glass,
-        tint,
-        radius,
-        accent: parse_hex(hex).unwrap_or_default(),
-        hex: hex.into(),
-        background: parse_hex(background).unwrap_or_default(),
-        background_hex: background.into(),
-    })
-    .collect()
+    let one = |p: &shell_core::presets::Preset| Preset {
+        name: p.name.into(),
+        glass: p.glass,
+        tint: p.tint,
+        radius: p.radius,
+        accent: parse_hex(p.accent).unwrap_or_default(),
+        hex: p.accent.into(),
+        background: parse_hex(p.background).unwrap_or_default(),
+        background_hex: p.background.into(),
+    };
+    PRESETS.iter().map(one).collect()
 }
 
 fn parse_hex(text: &str) -> Option<Color> {
@@ -674,6 +717,54 @@ fn parse_hex(text: &str) -> Option<Color> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draws every page to raw files in the folder `ONYX_SHOTS`, with the
+    /// settings in `ONYX_LOOKS`, without opening any window.
+    #[test]
+    #[ignore]
+    fn draws_to_files() {
+        use slint::platform::{
+            software_renderer::{MinimalSoftwareWindow, PremultipliedRgbaColor, RepaintBufferType},
+            Platform, PlatformError, WindowAdapter,
+        };
+        struct Memory(Rc<MinimalSoftwareWindow>);
+        impl Platform for Memory {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+        const SIZE: (u32, u32) = (1000, 1500);
+        let screen = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Memory(screen.clone()))).unwrap();
+        let config = Config::parse(&std::fs::read_to_string(std::env::var("ONYX_LOOKS").unwrap()).unwrap()).unwrap();
+        let dir = PathBuf::from(std::env::var("ONYX_SHOTS").unwrap());
+        let window = Studio::new().unwrap();
+        let cfg = window.global::<Cfg>();
+        cfg.set_presets(ModelRc::new(VecModel::from(presets())));
+        cfg.set_date_patterns(ModelRc::new(VecModel::from(DATES.map(slint::SharedString::from).to_vec())));
+        let state = State { original: config.clone(), config, monitors: Vec::new(), current: 0, tray: Vec::new() };
+        show(&window, &state);
+        window.show().unwrap();
+        screen.set_size(slint::PhysicalSize::new(SIZE.0, SIZE.1));
+        for (page, style) in [(0, 0), (1, 1), (2, 0), (2, 1), (2, 2), (7, 1), (8, 1), (9, 0), (9, 1)] {
+            window.set_page(page);
+            cfg.set_bar_style(style);
+            cfg.set_player_on(page == 9);
+            screen.request_redraw();
+            let mut pixels = vec![PremultipliedRgbaColor::default(); (SIZE.0 * SIZE.1) as usize];
+            // Once more, after the lists have made their rows.
+            for _ in 0..2 {
+                slint::platform::update_timers_and_animations();
+                screen.request_redraw();
+                screen.draw_if_needed(|r| {
+                    r.render(&mut pixels, SIZE.0 as usize);
+                });
+                std::thread::sleep(Duration::from_millis(350));
+            }
+            let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.blue, p.green, p.red, 255]).collect();
+            std::fs::write(dir.join(format!("studio{page}{style}_{}x{}.raw", SIZE.0, SIZE.1)), bytes).unwrap();
+        }
+    }
 
     #[test]
     fn hex_colors() {

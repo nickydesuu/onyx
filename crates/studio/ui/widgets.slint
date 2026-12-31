@@ -73,6 +73,24 @@ export global Cfg {
     in-out property <bool> show-power: false;
     in-out property <bool> show-battery: false;
     in-out property <bool> show-bluetooth: false;
+    in-out property <bool> show-control: false;
+    in-out property <bool> show-desktop: false;
+
+    // The song on the bar
+    in-out property <bool> player-on: false;
+    in-out property <bool> player-any: false;
+    in-out property <bool> player-hides-clock: true;
+    in-out property <bool> player-cover: true;
+    in-out property <float> player-width: 250;
+
+    // What the control panel holds
+    in-out property <bool> panel-connections: true;
+    in-out property <bool> panel-volume: true;
+    in-out property <bool> panel-brightness: true;
+    in-out property <bool> panel-music: true;
+    // For each preset, whether the panel has it
+    in property <[bool]> panel-themes;
+    callback panel-theme-clicked(int);
     in property <[TrayApp]> tray-apps;
     callback tray-changed(int, bool);
 
@@ -89,7 +107,10 @@ export global Cfg {
     in property <[MonitorInfo]> monitors;
     in-out property <int> monitor: 0;
     in-out property <bool> enabled: true;
-    in-out property <bool> dock: true;
+    // 0 floating dock, 1 capsule, 2 edge to edge
+    in-out property <int> bar-style: 0;
+    out property <bool> floats: bar-style != 2;
+    out property <bool> capsule: bar-style == 1;
     in-out property <bool> auto-hide: true;
     in-out property <bool> stretch: true;
     in-out property <float> height: 56;
@@ -606,6 +627,7 @@ export component StartIcon inherits Rectangle {
         height: 100%;
         image-fit: contain;
         source: root.kind == 6 ? Cfg.mark : Cfg.start-picture;
+        colorize: root.kind == 6 ? root.ink : transparent;
     }
 }
 
@@ -615,15 +637,125 @@ component StatusGlyph inherits Glyph {
     color: Cfg.ink;
 }
 
+// Two switches, as `switches` draws them in the bar.
+export component Switches inherits Rectangle {
+    in property <color> ink: Cfg.ink;
+    width: 34px;
+    for on[i] in [false, true]: Rectangle {
+        x: (parent.width - 19px) / 2;
+        y: parent.height / 2 + (i == 0 ? -9.25px : 1.25px);
+        width: 19px;
+        height: 8px;
+        border-radius: 4px;
+        border-width: 1.25px;
+        border-color: root.ink;
+        Rectangle {
+            x: on ? parent.width - 8px : 0px;
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.ink;
+        }
+    }
+}
+
+// Same drawing as `draw_song` in the bar, with a made-up song.
+export component Song inherits Rectangle {
+    in property <length> size: 42px;
+    in property <length> round: 21px;
+    property <float> k: clamp(root.size / 42px, 0.7, 1.3);
+    height: root.size;
+    border-radius: root.round;
+    border-width: 1px;
+    border-color: #ffffff24;
+    clip: true;
+    background: Cfg.player-cover ? @linear-gradient(110deg, #35163f 0%, #7a2c4c 55%, #2a1c4a 100%) : #08080add;
+    VerticalLayout {
+        x: max(12px, root.round * 0.75);
+        width: parent.width - self.x - 104px;
+        height: 100%;
+        alignment: center;
+        Text { text: Cfg.t("Tu canción", "Your song"); color: white; font-family: Cfg.family; font-size: 13px * root.k; font-weight: 600; overflow: elide; }
+        Text { text: Cfg.t("Artista", "Artist"); color: #ffffffc8; font-family: Cfg.family; font-size: 11px * root.k; overflow: elide; }
+    }
+    Glyph { x: parent.width - 100px; width: 30px; height: 100%; text: "\u{f8ac}"; font-size: 13px * root.k; color: white; }
+    Rectangle {
+        x: parent.width - 52px - self.width / 2;
+        width: 29px * root.k;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Cfg.accent;
+        Glyph { width: 100%; height: 100%; text: "\u{f8ae}"; font-size: 13px * root.k; color: (0.299 * Cfg.accent.red + 0.587 * Cfg.accent.green + 0.114 * Cfg.accent.blue) / 255 > 0.72 ? #0d0d0f : white; }
+    }
+    Glyph { x: parent.width - 34px; width: 30px; height: 100%; text: "\u{f8ad}"; font-size: 13px * root.k; color: white; }
+    Rectangle {
+        x: max(10px, root.round) * 0.8;
+        y: parent.height - 3.5px;
+        width: (parent.width - self.x * 2) * 0.35;
+        height: 2px;
+        background: white;
+    }
+}
+
+// Small drawing of each kind of bar, to pick one.
+export component StyleTile inherits Tile {
+    in property <int> kind;
+    height: 104px;
+    Rectangle {
+        x: 10px;
+        y: 10px;
+        width: parent.width - 20px;
+        height: 56px;
+        border-radius: 8px;
+        clip: true;
+        background: @linear-gradient(125deg, #1c2747 0%, #4a2f6b 45%, #a3496b 78%, #e08a5b 100%);
+        Rectangle {
+            width: root.kind == 2 ? parent.width : root.kind == 1 ? parent.width * 0.84 : parent.width * 0.7;
+            height: 20px;
+            y: parent.height - self.height - (root.kind == 2 ? 0px : 7px);
+            border-radius: root.kind == 2 ? 0px : root.kind == 1 ? 10px : 6px;
+            border-width: root.kind == 2 ? 0px : 1px;
+            border-color: #ffffff30;
+            background: root.kind == 1 ? @linear-gradient(180deg, #ffffff50 0%, #ffffff1c 30%, #ffffff28 100%) : #000000a0;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 5px;
+                for i in 4: VerticalLayout {
+                    alignment: center;
+                    Rectangle { width: 9px; height: 9px; border-radius: 3px; background: i == 0 ? Cfg.accent : #ffffffc0; }
+                }
+                if root.kind == 1: VerticalLayout { alignment: center; Rectangle { width: 1px; height: 9px; background: #ffffff70; } }
+                VerticalLayout { alignment: center; Rectangle { width: 20px; height: root.kind == 1 ? 6px : 4px; border-radius: 2px; background: #ffffffa0; } }
+                if root.kind == 1: VerticalLayout { alignment: center; Rectangle { width: 9px; height: 5px; border-radius: 2.5px; background: #ffffffd0; } }
+            }
+        }
+    }
+    Label {
+        x: 10px;
+        y: 72px;
+        width: parent.width - 20px;
+        height: 24px;
+        text: root.label;
+        font-size: 13px;
+        horizontal-alignment: center;
+        overflow: elide;
+        color: root.selected ? Ink.text : Ink.dim;
+    }
+}
+
 // The bar at real size, on a sample wallpaper.
 export component Preview inherits Rectangle {
     property <length> bar-h: Cfg.height * 1px;
     property <length> icon-h: Cfg.icon * 1px;
     property <length> gap: Cfg.spacing * 1px;
     property <length> cell: root.icon-h + root.gap;
-    property <length> wanted: 18px + root.cell * 5 + status.preferred-width;
+    property <length> side: Cfg.capsule ? 12px : 8px;
+    property <bool> song: Cfg.player-on;
+    property <bool> clock: !(root.song && Cfg.player-hides-clock);
+    property <length> song-h: clamp(root.bar-h - 14px, 20px, 64px);
+    property <length> wanted: root.side * 2 + 2px + root.cell * 5 + status.preferred-width;
     property <bool> two-lines: Cfg.clock-time && Cfg.date-now != "" && !Cfg.clock-line;
-    property <float> k: min(Cfg.clock-size / 13.5, (Cfg.height - 4) / (root.two-lines ? 34 : 18));
+    property <float> k: min(Cfg.clock-size / 13.5, (Cfg.height - 4) / (root.two-lines ? (Cfg.capsule ? 38 : 34) : 18));
     height: 210px;
     border-radius: 18px;
     clip: true;
@@ -637,17 +769,21 @@ export component Preview inherits Rectangle {
         background: @radial-gradient(circle, #ffd9a055 0%, #ffd9a000 70%);
     }
     strip := Rectangle {
-        width: Cfg.dock ? min(root.wanted, parent.width - 24px) : parent.width;
+        width: Cfg.floats ? min(root.wanted, parent.width - 24px) : parent.width;
         height: root.bar-h;
-        y: parent.height - self.height - (Cfg.dock ? 14px : 0px);
+        y: parent.height - self.height - (Cfg.floats ? 14px : 0px);
         clip: true;
-        border-radius: Cfg.dock ? min(Cfg.radius * 1px, self.height / 2) : 0px;
-        border-width: Cfg.dock ? 1px : 0px;
+        border-radius: Cfg.capsule ? self.height / 2 : Cfg.floats ? min(Cfg.radius * 1px, self.height / 2) : 0px;
+        border-width: Cfg.floats ? 1px : 0px;
         border-color: Cfg.ink.with-alpha(Cfg.border);
         background: Cfg.glass ? Cfg.paper.with-alpha(Cfg.tint) : Cfg.paper;
         animate width, border-radius { duration: 200ms; easing: ease-out-quint; }
+        if Cfg.capsule && Cfg.glass: Rectangle {
+            border-radius: strip.border-radius;
+            background: @linear-gradient(180deg, #ffffff46 0%, #ffffff22 12%, #ffffff0a 55%, #ffffff1a 100%);
+        }
         for c[i] in [Colors.transparent, #ffb83d, #3aa0ff, #37c978, #ef6351]: Rectangle {
-            x: (Cfg.dock ? 8px : (strip.width - root.cell * 5) / 2) + i * root.cell + root.gap / 2;
+            x: (Cfg.floats ? root.side : (strip.width - root.cell * 5) / 2) + i * root.cell + root.gap / 2;
             y: (strip.height - root.icon-h) / 2 - 1.5px;
             width: root.icon-h;
             height: root.icon-h;
@@ -670,7 +806,11 @@ export component Preview inherits Rectangle {
             x: strip.width - self.width;
             width: self.preferred-width;
             height: 100%;
-            padding-right: 12px;
+            padding-right: Cfg.capsule ? 12px : 8px;
+            if Cfg.capsule: Rectangle {
+                width: 14px;
+                Rectangle { x: 5px; width: 1px; height: root.bar-h * 0.42; background: Cfg.ink.with-alpha(0.22); }
+            }
             if Cfg.show-screenshot: StatusGlyph { text: "\u{f406}"; }
             if Cfg.show-settings: StatusGlyph { text: "\u{e713}"; }
             if Cfg.show-tasks: StatusGlyph { text: "\u{e9d9}"; }
@@ -678,40 +818,56 @@ export component Preview inherits Rectangle {
             if Cfg.show-bluetooth: StatusGlyph { text: "\u{e702}"; }
             if Cfg.show-network: StatusGlyph { text: "\u{e839}"; }
             if Cfg.show-volume: StatusGlyph { text: "\u{e995}"; }
-            if Cfg.clock-time || Cfg.date-now != "": Rectangle { width: 9px; }
-            if root.two-lines: VerticalLayout {
+            if root.song: VerticalLayout {
+                padding-left: 6px;
+                padding-right: 6px;
+                alignment: center;
+                Song {
+                    width: Cfg.player-width * 1px;
+                    size: root.song-h;
+                    round: Cfg.capsule ? root.song-h / 2 : min(Cfg.radius * 1px, root.song-h / 2);
+                }
+            }
+            if root.clock && (Cfg.clock-time || Cfg.date-now != ""): Rectangle { width: 9px; }
+            if root.clock && root.two-lines: VerticalLayout {
                 alignment: center;
                 Text {
                     text: Cfg.time-now;
                     color: Cfg.clock-accent ? Cfg.accent : Cfg.ink;
                     font-family: Cfg.family;
-                    font-size: 13.5px * root.k;
-                    font-weight: 600;
-                    horizontal-alignment: right;
+                    font-size: (Cfg.capsule ? 18.5px : 13.5px) * root.k;
+                    font-weight: Cfg.capsule ? 400 : 600;
+                    horizontal-alignment: Cfg.capsule ? center : right;
                 }
                 Text {
                     text: Cfg.date-now;
                     color: Cfg.ink.with-alpha(0.58);
                     font-family: Cfg.family;
                     font-size: 11px * root.k;
-                    horizontal-alignment: right;
+                    horizontal-alignment: Cfg.capsule ? center : right;
                 }
             }
-            if !root.two-lines && Cfg.date-now != "": Text {
+            if root.clock && !root.two-lines && Cfg.date-now != "": Text {
                 text: Cfg.date-now;
                 color: Cfg.ink.with-alpha(0.58);
                 font-family: Cfg.family;
                 font-size: 13px * root.k;
                 vertical-alignment: center;
             }
-            if !root.two-lines && Cfg.date-now != "" && Cfg.clock-time: Rectangle { width: 9px; }
-            if !root.two-lines && Cfg.clock-time: Text {
+            if root.clock && !root.two-lines && Cfg.date-now != "" && Cfg.clock-time: Rectangle { width: 9px; }
+            if root.clock && !root.two-lines && Cfg.clock-time: Text {
                 text: Cfg.time-now;
                 color: Cfg.clock-accent ? Cfg.accent : Cfg.ink;
                 font-family: Cfg.family;
-                font-size: 13.5px * root.k;
-                font-weight: 600;
+                font-size: (Cfg.capsule ? 18.5px : 13.5px) * root.k;
+                font-weight: Cfg.capsule ? 400 : 600;
                 vertical-alignment: center;
+            }
+            if root.clock: Rectangle { width: 4px; }
+            if Cfg.show-control: Switches { }
+            if Cfg.show-desktop: Rectangle {
+                width: 16px;
+                Rectangle { width: 4px; height: min(root.bar-h * 0.4, 22px); border-radius: 2px; background: Cfg.ink.with-alpha(0.38); }
             }
         }
     }

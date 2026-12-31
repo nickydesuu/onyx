@@ -2,6 +2,15 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.6.0
+
+- A second kind of bar: a floating capsule of brighter glass, with a big centred clock. Choose it in Onyx Studio, under Displays.
+- Control panel for every kind of bar: network, Bluetooth, volume, sound output, screen brightness, music and themes in one card. Turn it on under Panel and music, and choose what it holds.
+- Connect with Spotify: the song on the bar with its cover, progress and buttons. No sign-in needed. It can also show any other player.
+- Optional mark at the end of the bar that shows the desktop.
+- Two new themes, Silk and Crystal.
+- New logo in black and white. It is now the start button of new installations; anyone else can pick it under Icons.
+
 ## 0.5.0
 
 - Right-clicking a background program opens its own menu directly. Which ones stay on the bar is now chosen in Onyx Studio, under Icons.

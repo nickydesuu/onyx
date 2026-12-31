@@ -6,16 +6,16 @@
 
 use crate::{
     app::Shared,
-    status::{self, Zone},
+    status::{self, Part, Status, Zone},
     win,
 };
-use shell_core::config::{BarRule, Clock, Pin, StartIcon, Style};
+use shell_core::config::{BarRule, Clock, Extra, Pin, StartIcon, Style};
 use shell_ui::{
     place, push,
     shape::{Shape, MORPH_MS},
-    Align, Canvas, ContainerVisual, Font, Gfx, Layer, Rect, Scene,
+    Align, Bitmap, Canvas, ContainerVisual, Font, Gfx, Layer, Rect, Rgba, Scene, SpriteVisual,
 };
-use win_hooks::{appbar::AppBar, apps::AppWindow, clock, monitors::Monitor};
+use win_hooks::{appbar::AppBar, apps::AppWindow, clock, media, monitors::Monitor};
 use windows::{
     core::Result,
     Win32::{
@@ -39,6 +39,12 @@ const GAP: f32 = 8.0;
 const PAD: f32 = 8.0;
 /// Between the apps and the status area of a dock.
 const MIDDLE: f32 = 10.0;
+/// Room for the line that separates the apps in a capsule.
+const DIVIDER: f32 = 14.0;
+/// Around the song.
+const AROUND: f32 = 6.0;
+/// Previous, pause and next.
+const BUTTONS: [f32; 3] = [30.0, 36.0, 34.0];
 const SENSOR_PX: i32 = 2;
 /// How far the mouse moves before a click becomes a drag.
 const DRAG_START: f32 = 6.0;
@@ -66,6 +72,33 @@ struct Drag {
 enum Target {
     Item(usize),
     Status(usize),
+}
+
+/// A button of the status area, in 96-dpi units from its left.
+#[derive(Clone, Copy, PartialEq)]
+struct Seat {
+    zone: Zone,
+    x: f32,
+    w: f32,
+}
+
+/// How the status area is shared out.
+#[derive(Clone, PartialEq, Default)]
+struct Seats {
+    all: Vec<Seat>,
+    /// Left and width of the song.
+    song: Option<(f32, f32)>,
+    clock_x: f32,
+    /// 0 while the song takes its place.
+    clock_w: f32,
+    w: f32,
+}
+
+struct Song {
+    layer: Layer,
+    line: SpriteVisual,
+    /// Width, height and corners.
+    form: (f32, f32, f32),
 }
 
 struct Item {
@@ -108,6 +141,8 @@ pub struct Bar {
     status_pill: Layer,
     status_layer: Option<(Layer, f32)>,
     zones: Vec<Zone>,
+    seats: Seats,
+    song: Option<Song>,
     /// A card or menu hangs from this bar, so it must stay visible.
     pub pinned: bool,
     /// The studio is open: stay visible to show every change.
@@ -123,8 +158,6 @@ pub struct Bar {
     peek: bool,
     /// A dock turned into a strip because a window is maximised.
     stretched: bool,
-    /// Width of the clock, which depends on the date and the language.
-    clock_w: f32,
     form: Form,
     /// The window, in screen pixels.
     rect: RECT,
@@ -169,6 +202,8 @@ impl Bar {
             status_pill,
             status_layer: None,
             zones: s.status.zones(&s.config.status),
+            seats: Seats::default(),
+            song: None,
             pinned: false,
             preview: false,
             items: Vec::new(),
@@ -180,7 +215,6 @@ impl Bar {
             fullscreen: false,
             peek: false,
             stretched: false,
-            clock_w: 0.0,
             form: Form::default(),
             rect: r,
             rule,
@@ -244,7 +278,7 @@ impl Bar {
     }
 
     fn margin(&self) -> f32 {
-        if self.rule.style == Style::Dock { GAP } else { 0.0 }
+        if self.rule.style.floats() { GAP } else { 0.0 }
     }
 
     /// Height of the window, which is also the space it reserves.
@@ -279,6 +313,9 @@ impl Bar {
         let tint = (0.0, 0.0, 0.0, if theme.glass { theme.tint } else { 1.0 });
         let shape =
             s.gfx.shape(self.strip_w() * k, self.strip_h() * k, tint, theme.glass, (1.0, 1.0, 1.0, theme.border), 1.0)?;
+        if self.capsule() && theme.glass {
+            s.gfx.shine(&shape, self.strip_w() * k, self.rule.height * k)?;
+        }
         self.background.Children()?.RemoveAll()?;
         push(&self.background, &shape.visual)?;
         self.shape = Some(shape);
@@ -352,7 +389,7 @@ impl Bar {
         }
         self.draw_icons(s)?;
 
-        let stretch = self.rule.style == Style::Dock
+        let stretch = self.rule.style.floats()
             && !self.rule.auto_hide
             && self.rule.stretch
             && windows.iter().any(|w| w.maximized && w.monitor == self.monitor.handle);
@@ -394,16 +431,67 @@ impl Bar {
         s.gfx.fade(&self.status_pill.visual, 0.0, 80)
     }
 
+    fn capsule(&self) -> bool {
+        self.rule.style == Style::Capsule
+    }
+
+    fn clock_face(&self, s: &Shared) -> ClockFace {
+        ClockFace::new(&s.config.clock, self.rule.height, self.capsule())
+    }
+
+    fn share_out(&self, s: &Shared) -> Seats {
+        let mut out = Seats::default();
+        let mut x = if self.capsule() { DIVIDER } else { 0.0 };
+        for zone in &self.zones {
+            out.all.push(Seat { zone: *zone, x, w: status::CELL });
+            x += status::CELL;
+        }
+        let player = &s.config.player;
+        if player.enabled && s.status.song().is_some() {
+            x += AROUND;
+            out.song = Some((x, player.width));
+            let mut part = |zone, w| {
+                out.all.push(Seat { zone: Zone::Player(zone), x, w });
+                x += w;
+            };
+            part(Part::Body, player.width - BUTTONS.iter().sum::<f32>());
+            for (b, w) in [media::Command::Previous, media::Command::Toggle, media::Command::Next].into_iter().zip(BUTTONS) {
+                part(Part::Button(b), w);
+            }
+            x += AROUND;
+        }
+        out.clock_x = x;
+        if out.song.is_none() || !player.hide_clock {
+            out.clock_w = self.clock_face(s).width(&s.gfx);
+        }
+        x += out.clock_w;
+        for zone in Status::last_zones(&s.config.status) {
+            let w = if zone == Zone::Extra(Extra::Desktop) { 16.0 } else { status::CELL + 6.0 };
+            out.all.push(Seat { zone, x, w });
+            x += w;
+        }
+        out.w = x;
+        out
+    }
+
+    /// Another song, or the same one paused or moved.
+    pub fn update_song(&mut self, s: &Shared) -> Result<()> {
+        if self.share_out(s) != self.seats {
+            self.clear_hover(s)?;
+            return self.layout(s, true);
+        }
+        self.paint_song(s)
+    }
+
     /// Volume, network or tray icons changed.
     pub fn update_status(&mut self, s: &Shared) -> Result<()> {
         let zones = s.status.zones(&s.config.status);
         if zones == self.zones {
             return self.paint_status(s);
         }
-        let resized = zones.len() != self.zones.len();
         self.zones = zones;
         self.clear_hover(s)?;
-        if resized { self.layout(s, true) } else { self.paint_status(s) }
+        self.layout(s, true)
     }
 
     /// Paints icons that have finished loading since the last call.
@@ -434,21 +522,18 @@ impl Bar {
         if !minute && (!self.shown || (self.fullscreen && !self.peek)) {
             return Ok(());
         }
-        let clock = ClockFace::new(&s.config.clock, self.rule.height);
-        if clock.width(&s.gfx) == self.clock_w { self.paint_status(s) } else { self.layout(s, true) }
+        if self.share_out(s) == self.seats { self.paint_status(s) } else { self.layout(s, true) }
     }
 
     fn apps_w(&self) -> f32 {
         self.items.len() as f32 * Self::cell(&self.rule)
     }
 
-    fn zones_w(&self) -> f32 {
-        self.zones.len() as f32 * status::CELL
-    }
 
     fn target_form(&self, s: &Shared) -> Form {
         let (sw, sh, h) = (self.strip_w(), self.strip_h(), self.rule.height);
-        let status_w = self.zones_w() + self.clock_w;
+        let (status_w, capsule) = (self.seats.w, self.capsule());
+        let pad = if capsule { PAD + 4.0 } else { PAD };
         if self.rule.style == Style::Edge || self.stretched {
             return Form {
                 x: 0.0,
@@ -460,15 +545,15 @@ impl Bar {
                 row_y: (sh - h) / 2.0,
             };
         }
-        let w = (PAD * 2.0 + self.apps_w() + MIDDLE + status_w).min(sw - GAP * 2.0);
+        let w = (pad * 2.0 + self.apps_w() + MIDDLE + status_w).min(sw - GAP * 2.0);
         let x = ((sw - w) / 2.0).round();
         Form {
             x,
             w,
             h,
-            radius: s.config.theme.radius.min(h / 2.0),
-            apps_x: x + PAD,
-            status_x: x + w - PAD - status_w,
+            radius: if capsule { h / 2.0 } else { s.config.theme.radius.min(h / 2.0) },
+            apps_x: x + pad,
+            status_x: x + w - pad - status_w,
             row_y: 0.0,
         }
     }
@@ -476,7 +561,7 @@ impl Bar {
     /// Places everything, with one shared motion if `animate`.
     fn layout(&mut self, s: &Shared, animate: bool) -> Result<()> {
         let k = self.monitor.scale;
-        self.clock_w = ClockFace::new(&s.config.clock, self.rule.height).width(&s.gfx);
+        self.seats = self.share_out(s);
         let to = self.target_form(s);
         let from = std::mem::replace(&mut self.form, to);
         if from != to {
@@ -504,7 +589,8 @@ impl Bar {
             place(&item.icon.visual, x * k, y * k)?;
         }
         self.paint_dots(s)?;
-        self.paint_status(s)
+        self.paint_status(s)?;
+        self.paint_song(s)
     }
 
     fn set_region(&self, left: f32, right: f32) {
@@ -556,7 +642,7 @@ impl Bar {
     /// Status icons and clock. Tray icons can change several times per second,
     /// so the surface is reused.
     fn paint_status(&mut self, s: &Shared) -> Result<()> {
-        let (w, h) = (self.zones_w() + self.clock_w, self.rule.height);
+        let (w, h) = (self.seats.w, self.rule.height);
         if self.status_layer.as_ref().is_none_or(|l| l.1 != w) {
             if let Some((old, _)) = self.status_layer.take() {
                 self.status.Children()?.Remove(&old.visual)?;
@@ -566,14 +652,112 @@ impl Bar {
             self.status_layer = Some((layer, w));
         }
         let Some((layer, _)) = &self.status_layer else { return Ok(()) };
-        s.gfx.draw(layer, |c| {
-            for (i, zone) in self.zones.iter().enumerate() {
-                s.status.paint(c, *zone, Rect::new(i as f32 * status::CELL, 0.0, status::CELL, h))?;
+        s.gfx.draw(layer, |c| self.draw_status(s, c))
+    }
+
+    fn draw_status(&self, s: &Shared, c: &Canvas) -> Result<()> {
+        let h = self.rule.height;
+        if self.capsule() {
+            let line = h * 0.42;
+            c.fill(Rect::new(DIVIDER / 2.0 - 2.0, (h - line) / 2.0, 1.0, line), 0.0, (1.0, 1.0, 1.0, 0.22))?;
+        }
+        for seat in &self.seats.all {
+            s.status.paint(c, seat.zone, Rect::new(seat.x, 0.0, seat.w, h))?;
+        }
+        if self.seats.clock_w == 0.0 {
+            return Ok(());
+        }
+        let color = if s.config.clock.accent { s.accent() } else { (1.0, 1.0, 1.0, 0.95) };
+        let r = Rect::new(self.seats.clock_x, 0.0, self.seats.clock_w - CLOCK_END, h);
+        self.clock_face(s).paint(&s.gfx, c, r, color)
+    }
+
+    /// Height and corners of the song.
+    fn song_form(&self, s: &Shared) -> (f32, f32) {
+        let h = (self.rule.height - 14.0).clamp(20.0, 64.0);
+        let radius = if self.capsule() { h / 2.0 } else { s.config.theme.radius.min(h / 2.0) };
+        (h, radius)
+    }
+
+    fn paint_song(&mut self, s: &Shared) -> Result<()> {
+        let (Some((x, w)), Some(state)) = (self.seats.song, s.status.song()) else {
+            if let Some(old) = self.song.take() {
+                self.status.Children()?.Remove(&old.layer.visual)?;
+                self.status.Children()?.Remove(&old.line)?;
             }
-            let color = if s.config.clock.accent { s.accent() } else { (1.0, 1.0, 1.0, 0.95) };
-            let clock = ClockFace::new(&s.config.clock, h);
-            clock.paint(&s.gfx, c, Rect::new(self.zones_w(), 0.0, self.clock_w - CLOCK_END, h), color)
-        })
+            return Ok(());
+        };
+        let k = self.monitor.scale;
+        let (h, radius) = self.song_form(s);
+        // Clear of the round corners.
+        let inset = radius.max(10.0) * 0.8;
+        if self.song.as_ref().is_none_or(|v| v.form != (w, h, radius)) {
+            if let Some(old) = self.song.take() {
+                self.status.Children()?.Remove(&old.layer.visual)?;
+                self.status.Children()?.Remove(&old.line)?;
+            }
+            let layer = s.gfx.layer(w, h, k)?;
+            let line = s.gfx.solid((0.99, 0.99, 0.99, 0.95))?;
+            shell_ui::resize(&line, (w - inset * 2.0) * k, (2.0 * k).round())?;
+            push(&self.status, &layer.visual)?;
+            push(&self.status, &line)?;
+            layer.visual.SetOpacity(0.0)?;
+            s.gfx.fade(&layer.visual, 1.0, 220)?;
+            self.song = Some(Song { layer, line, form: (w, h, radius) });
+        }
+        let Some(view) = &self.song else { return Ok(()) };
+        let top = (self.rule.height - h) / 2.0;
+        place(&view.layer.visual, x * k, top * k)?;
+        place(&view.line, (x + inset) * k, (top + h - 3.5) * k)?;
+        let hovered = match self.hover {
+            Some(Target::Status(i)) => match self.seats.all.get(i) {
+                Some(Seat { zone: Zone::Player(p), .. }) => Some(*p),
+                _ => None,
+            },
+            _ => None,
+        };
+        let cover = s.cover.as_ref().filter(|_| s.config.player.cover);
+        s.gfx.draw(&view.layer, |c| {
+            draw_song(c, Rect::new(0.0, 0.0, w, h), radius, &state, cover, s.accent(), hovered)
+        })?;
+        match state.progress() {
+            Some((at, left)) => {
+                view.line.SetOpacity(1.0)?;
+                s.gfx.fill_up(&view.line, at, state.playing.then_some(left))
+            }
+            None => view.line.SetOpacity(0.0),
+        }
+    }
+
+    /// The bar as it would look, over whatever is on the canvas already.
+    #[cfg(test)]
+    pub fn picture(&self, s: &Shared, c: &Canvas) -> Result<()> {
+        let f = self.form;
+        let theme = &s.config.theme;
+        let r = Rect::new(0.0, 0.0, f.w, f.h);
+        c.fill(r, f.radius, (0.0, 0.0, 0.0, if theme.glass { theme.tint } else { 1.0 }))?;
+        c.stroke(r, f.radius, (1.0, 1.0, 1.0, theme.border))?;
+        for (i, item) in self.items.iter().enumerate() {
+            let (x, y) = self.icon_pos(i);
+            let at = Rect::new(f.apps_x - f.x + x, y, self.rule.icon_size, self.rule.icon_size);
+            let start = s.start_picture().flatten();
+            match if i == 0 { start.as_ref() } else { s.icons.get(&item.key).and_then(|i| i.as_ref()) } {
+                Some(bmp) => c.image(bmp, at),
+                None => c.fill(at, 8.0, (1.0, 1.0, 1.0, 0.2))?,
+            }
+        }
+        c.shifted(f.status_x - f.x, 0.0, |c| self.draw_status(s, c))?;
+        if let (Some((x, w)), Some(song)) = (self.seats.song, s.status.song()) {
+            let (h, radius) = self.song_form(s);
+            let r = Rect::new(f.status_x - f.x + x, (self.rule.height - h) / 2.0, w, h);
+            draw_song(c, r, radius, &song, s.cover.as_ref(), s.accent(), None)?;
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn size(&self) -> (f32, f32) {
+        (self.form.w, self.form.h)
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Target> {
@@ -586,8 +770,9 @@ impl Bar {
             let i = ((x - from) / cell).floor();
             (i >= 0.0 && (i as usize) < n).then_some(i as usize)
         };
-        index(self.form.status_x, status::CELL, self.zones.len())
-            .map(Target::Status)
+        let inside = x - self.form.status_x;
+        let seat = self.seats.all.iter().position(|z| inside >= z.x && inside < z.x + z.w);
+        seat.map(Target::Status)
             .or_else(|| index(self.form.apps_x, Self::cell(&self.rule), self.items.len()).map(Target::Item))
     }
 
@@ -680,13 +865,21 @@ impl Bar {
             }
             _ => s.gfx.fade(&self.hover_pill.visual, 0.0, 140)?,
         }
-        match hover {
-            Some(Target::Status(i)) => {
-                let sliding = matches!(before, Some(Target::Status(_)));
-                self.slide(s, &self.status_pill, i as f32 * status::CELL, 7.0, sliding)
+        // The song shows it in its own way, and the end mark needs none.
+        let pill = |t: Option<Target>| match t {
+            Some(Target::Status(i)) => self.seats.all.get(i).filter(|z| {
+                !matches!(z.zone, Zone::Player(_) | Zone::Extra(Extra::Desktop))
+            }),
+            _ => None,
+        };
+        match pill(hover) {
+            Some(z) => {
+                let x = z.x + (z.w - status::CELL) / 2.0;
+                self.slide(s, &self.status_pill, x, 7.0, pill(before).is_some())?;
             }
-            _ => s.gfx.fade(&self.status_pill.visual, 0.0, 140),
+            None => s.gfx.fade(&self.status_pill.visual, 0.0, 140)?,
         }
+        if self.song.is_some() { self.paint_song(s) } else { Ok(()) }
     }
 
     fn slide(&self, s: &Shared, pill: &Layer, x: f32, y: f32, sliding: bool) -> Result<()> {
@@ -732,8 +925,9 @@ impl Bar {
             Target::Item(0) => Click::Launcher,
             Target::Item(i) => Click::App { key: self.items[i].key.clone(), windows: self.items[i].windows.clone() },
             Target::Status(i) => {
-                let x = self.form.status_x + (i as f32 + 0.5) * status::CELL;
-                Click::Status { zone: self.zones[i], x: self.to_screen(x) }
+                let seat = self.seats.all.get(i)?;
+                let x = self.form.status_x + seat.x + seat.w / 2.0;
+                Click::Status { zone: seat.zone, x: self.to_screen(x) }
             }
         })
     }
@@ -744,7 +938,7 @@ impl Bar {
 
     pub fn zone_at(&self, x: i32, y: i32) -> Option<Zone> {
         match self.hit(x, y)? {
-            Target::Status(i) => self.zones.get(i).copied(),
+            Target::Status(i) => self.seats.all.get(i).map(|z| z.zone),
             Target::Item(_) => None,
         }
     }
@@ -914,18 +1108,24 @@ struct ClockFace {
     /// Against the usual size.
     k: f32,
     two_lines: bool,
+    /// Centred, with a bigger and lighter time.
+    big: bool,
 }
 
 impl ClockFace {
-    fn new(c: &Clock, bar_h: f32) -> Self {
+    fn new(c: &Clock, bar_h: f32, big: bool) -> Self {
         let (time, date) = clock::read(c);
         let two_lines = c.time && !date.is_empty() && !c.one_line;
-        // Two lines take 34 units at the usual size, and must fit.
-        let most = if two_lines { (bar_h - 4.0) / 34.0 } else { (bar_h - 4.0) / 18.0 };
-        Self { time, date, widest: clock::widest(c), k: (c.size / 13.5).min(most), two_lines }
+        // Two lines take 34 units at the usual size, or 38, and must fit.
+        let most = if two_lines { (bar_h - 4.0) / if big { 38.0 } else { 34.0 } } else { (bar_h - 4.0) / 18.0 };
+        Self { time, date, widest: clock::widest(c), k: (c.size / 13.5).min(most), two_lines, big }
     }
 
     fn fonts(&self) -> (Font, Font) {
+        if self.big {
+            let font = |size: f32| Font { size: size * self.k, semibold: false, align: Align::Center };
+            return (font(18.5), font(if self.two_lines { 11.0 } else { 15.0 }));
+        }
         let font = |size: f32, semibold| Font { size: size * self.k, semibold, align: Align::Right };
         // Sharing the line, or alone, the date is as big as the time.
         (font(13.5, true), font(if self.two_lines { 11.0 } else { 13.0 }, false))
@@ -946,6 +1146,15 @@ impl ClockFace {
     fn paint(&self, gfx: &Gfx, c: &Canvas, r: Rect, color: shell_ui::Rgba) -> Result<()> {
         const DIM: shell_ui::Rgba = (1.0, 1.0, 1.0, 0.58);
         let (time, date) = self.fonts();
+        if self.big && self.two_lines {
+            // The space before the clock also belongs to its centre.
+            let r = Rect::new(r.x + CLOCK_GAP / 2.0, r.y, r.w - CLOCK_GAP / 2.0, r.h);
+            let top = r.h / 2.0 - 19.5 * self.k;
+            c.text(&self.time, Rect::new(r.x, top, r.w, 24.0 * self.k), time, color)?;
+            return c.text(&self.date, Rect::new(r.x, top + 23.0 * self.k, r.w, 15.0 * self.k), date, DIM);
+        }
+        let right = |f: Font| Font { align: Align::Right, ..f };
+        let (time, date) = (right(time), right(date));
         if self.two_lines {
             let top = r.h / 2.0 - 17.0 * self.k;
             c.text(&self.time, Rect::new(r.x, top, r.w, 18.0 * self.k), time, color)?;
@@ -955,6 +1164,71 @@ impl ClockFace {
         let taken = if self.time.is_empty() { 0.0 } else { gfx.text_width(self.widest, time) + CLOCK_MIDDLE };
         c.text(&self.date, Rect::new(r.x, r.y, r.w - taken, r.h), date, DIM)
     }
+}
+
+/// The song in a pill, over its own picture. Always light over dark, whatever
+/// the colors of the bar.
+fn draw_song(
+    c: &Canvas, r: Rect, radius: f32, song: &media::State, cover: Option<&Bitmap>, accent: Rgba, hovered: Option<Part>,
+) -> Result<()> {
+    const LIGHT: Rgba = (0.99, 0.99, 0.99, 1.0);
+    const DARK: Rgba = (0.03, 0.03, 0.04, 1.0);
+    let shade = |a| (DARK.0, DARK.1, DARK.2, a);
+    c.fill(r, radius, shade(0.86))?;
+    if let Some(bmp) = cover {
+        c.picture(bmp, r, radius, 1.0)?;
+        c.fill(r, radius, shade(0.52))?;
+    }
+    if hovered == Some(Part::Body) {
+        c.fill(r, radius, (LIGHT.0, LIGHT.1, LIGHT.2, 0.07))?;
+    }
+    c.stroke(r, radius, (LIGHT.0, LIGHT.1, LIGHT.2, 0.14))?;
+    // 42 units high at the usual size.
+    let k = (r.h / 42.0).clamp(0.7, 1.3);
+    let left = r.x + (radius * 0.75).max(12.0);
+    let buttons = r.x + r.w - BUTTONS.iter().sum::<f32>();
+    let font = |size: f32, semibold| Font { size: size * k, semibold, align: Align::Left };
+    let top = r.y + r.h / 2.0 - 18.0 * k;
+    let line = |y: f32, h: f32| Rect::new(left, top + y * k, buttons - left - 6.0, h * k);
+    // Podcasts and videos may have no artist.
+    let title = if song.artist.is_empty() { line(0.0, 36.0) } else { line(0.0, 18.0) };
+    c.text(&song.title, title, font(13.0, true), LIGHT)?;
+    c.text(&song.artist, line(16.5, 15.0), font(11.0, false), (0.99, 0.99, 0.99, 0.78))?;
+
+    let mut x = buttons;
+    for (b, w) in [media::Command::Previous, media::Command::Toggle, media::Command::Next].into_iter().zip(BUTTONS) {
+        let at = Rect::new(x, r.y, w, r.h);
+        x += w;
+        // Next leaves room for the round end.
+        let mid = if b == media::Command::Next { at.x + 15.0 } else { at.x + w / 2.0 };
+        song_button(c, b, (mid, r.y + r.h / 2.0), k, song.playing, accent, LIGHT, hovered == Some(Part::Button(b)))?;
+    }
+    Ok(())
+}
+
+/// Also used by the control panel.
+#[allow(clippy::too_many_arguments)]
+pub fn song_button(
+    c: &Canvas, b: media::Command, (x, y): (f32, f32), k: f32, playing: bool, accent: Rgba, ink: Rgba, hovered: bool,
+) -> Result<()> {
+    let main = b == media::Command::Toggle;
+    let half = if main { 14.5 } else { 12.5 } * k;
+    let around = Rect::new(x - half, y - half, half * 2.0, half * 2.0);
+    if main {
+        let grow = if hovered { 1.0 } else { 0.0 };
+        let circle = Rect::new(around.x - grow, around.y - grow, around.w + grow * 2.0, around.h + grow * 2.0);
+        c.fill(circle, circle.w / 2.0, accent)?;
+    } else if hovered {
+        c.fill(around, half, (ink.0, ink.1, ink.2, 0.18))?;
+    }
+    let ink = if main && shell_ui::is_bright(accent) { (0.05, 0.05, 0.06, 1.0) } else { ink };
+    let symbol = match b {
+        media::Command::Previous => '\u{F8AC}',
+        media::Command::Next => '\u{F8AD}',
+        media::Command::Toggle if playing => '\u{F8AE}',
+        media::Command::Toggle => '\u{F5B0}',
+    };
+    status::glyph(c, symbol, around, 13.0 * k, ink)
 }
 
 /// Button that opens the launcher, in a square of side `n`.

@@ -5,6 +5,7 @@ pub mod config;
 pub mod files;
 pub mod journal;
 pub mod lang;
+pub mod presets;
 pub mod search;
 pub mod versions;
 pub mod winkey;

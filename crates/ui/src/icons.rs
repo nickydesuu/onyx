@@ -1,9 +1,12 @@
 //! Reads installed apps and their icons on a background thread, because the
 //! shell can take tens of milliseconds per icon.
 
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{
+    mpsc::{channel, Receiver, Sender},
+    Arc,
+};
 use windows::{
-    core::{Result, HSTRING, PWSTR},
+    core::{Interface, Result, HSTRING, PWSTR},
     Win32::{
         Foundation::{GENERIC_READ, HWND, LPARAM, SIZE, WPARAM},
         Graphics::{Gdi::*, Imaging::*},
@@ -16,6 +19,10 @@ use windows::{
 
 /// Enough for the biggest bar on a display at 150 %.
 const PICTURE_PX: u32 = 128;
+
+const LOGO_PX: u32 = 192;
+const COVER_PX: u32 = 320;
+const LOGO: &[u8] = include_bytes!("mark.png");
 
 pub const APPS_FOLDER: &str = "shell:AppsFolder\\";
 
@@ -31,6 +38,11 @@ pub enum Request {
     Icon { key: String, sources: Vec<String> },
     /// A picture file; also answers with an icon.
     Picture { key: String, path: String },
+    /// The logo in one color.
+    Logo { key: String, ink: (f32, f32, f32) },
+    /// The picture of a song, as the file itself. Spotify adds a frame with its
+    /// name around it, which is cut off.
+    Cover { key: String, file: Arc<Vec<u8>>, spotify: bool },
     Apps,
 }
 
@@ -62,6 +74,13 @@ impl Loader {
                     },
                     Request::Picture { key, path } => {
                         Reply::Icon { key, size: PICTURE_PX, pixels: picture(&path, PICTURE_PX).unwrap_or_default() }
+                    }
+                    Request::Logo { key, ink } => {
+                        Reply::Icon { key, size: LOGO_PX, pixels: logo(ink).unwrap_or_default() }
+                    }
+                    Request::Cover { key, file, spotify } => {
+                        let pixels = from_memory(&file, COVER_PX, spotify).unwrap_or_default();
+                        Reply::Icon { key, size: COVER_PX, pixels }
                     }
                     Request::Apps => Reply::Apps(apps().unwrap_or_default()),
                 };
@@ -112,11 +131,35 @@ fn icon(source: &str, size: u32) -> Result<Vec<u8>> {
     }
 }
 
-/// Fits the picture in a square without stretching it.
 fn picture(path: &str, size: u32) -> Result<Vec<u8>> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let file = wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        square(&wic, &file, size, false)
+    }
+}
+
+fn from_memory(file: &[u8], size: u32, spotify: bool) -> Result<Vec<u8>> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let stream = SHCreateMemStream(Some(file)).ok_or_else(windows::core::Error::empty)?;
+        let file = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
+        square(&wic, &file, size, spotify)
+    }
+}
+
+fn logo(ink: (f32, f32, f32)) -> Result<Vec<u8>> {
+    let mut pixels = from_memory(LOGO, LOGO_PX, false)?;
+    for p in pixels.as_chunks_mut::<4>().0 {
+        let a = p[3] as f32;
+        (p[0], p[1], p[2]) = ((a * ink.2).round() as u8, (a * ink.1).round() as u8, (a * ink.0).round() as u8);
+    }
+    Ok(pixels)
+}
+
+/// Fits the picture in a square without stretching it.
+unsafe fn square(wic: &IWICImagingFactory, file: &IWICBitmapDecoder, size: u32, spotify: bool) -> Result<Vec<u8>> {
+    unsafe {
         // An .ico holds several sizes.
         let mut best = (file.GetFrame(0)?, 0);
         for i in 0..file.GetFrameCount()?.min(32) {
@@ -127,15 +170,22 @@ fn picture(path: &str, size: u32) -> Result<Vec<u8>> {
                 best = (frame, w);
             }
         }
+        let mut source: IWICBitmapSource = best.0.cast()?;
         let (mut w, mut h) = (0, 0);
-        best.0.GetSize(&mut w, &mut h)?;
+        source.GetSize(&mut w, &mut h)?;
+        if spotify && (w, h) == (300, 300) {
+            let inside = wic.CreateBitmapClipper()?;
+            inside.Initialize(&source, &WICRect { X: 33, Y: 0, Width: 234, Height: 234 })?;
+            source = inside.cast()?;
+            (w, h) = (234, 234);
+        }
         let k = size as f32 / w.max(h).max(1) as f32;
         let fit = |v: u32| ((v as f32 * k).round() as u32).clamp(1, size);
         let (w, h) = (fit(w), fit(h));
 
         let bgra = wic.CreateFormatConverter()?;
         let format = &GUID_WICPixelFormat32bppPBGRA;
-        bgra.Initialize(&best.0, format, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
+        bgra.Initialize(&source, format, WICBitmapDitherTypeNone, None, 0.0, WICBitmapPaletteTypeCustom)?;
         let small = wic.CreateBitmapScaler()?;
         small.Initialize(&bgra, w, h, WICBitmapInterpolationModeFant)?;
         let mut tight = vec![0u8; (w * h * 4) as usize];
@@ -185,6 +235,15 @@ fn apps() -> Result<Vec<App>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_logo_takes_the_color_of_the_text() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+        let red = logo((1.0, 0.0, 0.0)).unwrap();
+        let solid = red.as_chunks::<4>().0.iter().filter(|p| p[3] == 255).count();
+        assert!(solid > 5000 && red.as_chunks::<4>().0.iter().all(|p| p[0] == 0 && p[1] == 0 && p[2] == p[3]));
+        assert_eq!(red[3], 0, "no background");
+    }
 
     #[test]
     fn pictures_fit_without_stretching() {

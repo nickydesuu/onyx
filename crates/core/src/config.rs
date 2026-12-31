@@ -18,6 +18,8 @@ pub struct Config {
     pub games: Games,
     pub clock: Clock,
     pub status: StatusArea,
+    pub player: Player,
+    pub panel: Panel,
     #[serde(skip_serializing_if = "Tray::is_empty")]
     pub tray: Tray,
     /// Apps that stay on the bar when they are closed.
@@ -51,8 +53,16 @@ pub struct MonitorRule {
 pub enum Style {
     /// Floating pill sized to its content.
     Dock,
+    /// Floating capsule of brighter glass, with a big centred clock.
+    Capsule,
     /// Full width of the display.
     Edge,
+}
+
+impl Style {
+    pub fn floats(self) -> bool {
+        self != Self::Edge
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -146,7 +156,7 @@ impl Theme {
     }
 }
 
-fn rgb(text: &str) -> Option<Rgb> {
+pub fn rgb(text: &str) -> Option<Rgb> {
     let hex = text.trim_start_matches('#');
     let v = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6)?;
     Some(((v >> 16 & 255) as f32 / 255.0, (v >> 8 & 255) as f32 / 255.0, (v & 255) as f32 / 255.0))
@@ -156,7 +166,6 @@ fn rgb(text: &str) -> Option<Rgb> {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StartIcon {
-    #[default]
     Dots,
     /// Four flat squares, like Windows 11.
     Windows,
@@ -164,6 +173,8 @@ pub enum StartIcon {
     Ring,
     Home,
     Search,
+    /// The logo, in the color of the text.
+    #[default]
     Onyx,
     /// The picture in `Launcher::image`.
     Image,
@@ -210,17 +221,23 @@ pub enum Extra {
     Power,
     Battery,
     Bluetooth,
+    /// Opens the control panel; goes after the clock.
+    Control,
+    /// Thin mark at the very end that shows the desktop.
+    Desktop,
 }
 
 impl Extra {
     /// In the order they take on the bar.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::Screenshot,
         Self::Settings,
         Self::Tasks,
         Self::Power,
         Self::Battery,
         Self::Bluetooth,
+        Self::Control,
+        Self::Desktop,
     ];
 }
 
@@ -237,6 +254,59 @@ impl Default for StatusArea {
         Self { network: true, volume: true, extra: Vec::new() }
     }
 }
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    #[default]
+    Spotify,
+    /// Whatever is playing: browsers, video players…
+    Any,
+}
+
+/// The song that is playing, on the bar.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Player {
+    pub enabled: bool,
+    pub source: Source,
+    /// Takes the place of the clock while there is a song.
+    pub hide_clock: bool,
+    /// The picture of the song as the background.
+    pub cover: bool,
+    pub width: f32,
+}
+
+impl Default for Player {
+    fn default() -> Self {
+        Self { enabled: false, source: Source::default(), hide_clock: true, cover: true, width: 250.0 }
+    }
+}
+
+/// What the control panel holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Panel {
+    pub connections: bool,
+    pub volume: bool,
+    pub brightness: bool,
+    pub music: bool,
+    /// Looks to switch to, by name.
+    pub themes: Vec<String>,
+}
+
+impl Panel {
+    /// As many as fit.
+    pub const THEMES: usize = 3;
+}
+
+impl Default for Panel {
+    fn default() -> Self {
+        let themes = ["Silk", "Midnight Glass", "Nebula"].map(String::from).to_vec();
+        Self { connections: true, volume: true, brightness: true, music: true, themes }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Launcher {
@@ -375,6 +445,8 @@ impl Default for Config {
             games: Games::default(),
             clock: Clock::default(),
             status: StatusArea::default(),
+            player: Player::default(),
+            panel: Panel::default(),
             tray: Tray::default(),
             monitor: Vec::new(),
         }
@@ -489,6 +561,7 @@ impl Config {
         self.theme.tint = self.theme.tint.clamp(0.0, 1.0);
         self.theme.radius = self.theme.radius.clamp(0.0, 60.0);
         self.theme.border = self.theme.border.clamp(0.0, 1.0);
+        self.player.width = self.player.width.clamp(160.0, 420.0);
         self.clock.size = self.clock.size.clamp(9.0, 26.0);
     }
 }
@@ -659,7 +732,7 @@ mod tests {
         // A file from before these settings existed.
         let mut c = Config::parse("[theme]\ntint = 0.4\n[launcher]\nwin_key = false\n").unwrap();
         assert_eq!((c.clock.clone(), c.status.clone()), (Clock::default(), StatusArea::default()));
-        assert_eq!((c.launcher.icon, c.primary.spacing), (StartIcon::Dots, 16.0));
+        assert_eq!((c.launcher.icon, c.primary.spacing), (StartIcon::Onyx, 16.0));
         assert_eq!((c.theme.background_rgb(), c.theme.text_rgb()), ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0)));
 
         c.theme.background = "#f5f5f7".into();
@@ -670,6 +743,10 @@ mod tests {
         c.launcher.image = r"C:\a\b.png".into();
         c.clock.date = "dd/MM/yyyy".into();
         c.status.extra = Extra::ALL.to_vec();
+        c.primary.style = Style::Capsule;
+        c.player.enabled = true;
+        c.player.source = Source::Any;
+        c.panel.themes.clear();
         let text = c.write_into("[launcher]\nwin_key = false # mine\n").unwrap();
         assert!(text.contains("# mine"));
         assert_eq!(Config::parse(&text).unwrap(), c);

@@ -1,11 +1,11 @@
 //! The area next to the clock: other programs' icons, network and volume.
 
-use shell_core::config::{Extra, StatusArea, Tray};
+use shell_core::config::{Config, Extra, Source, StatusArea, Tray};
 use shell_ui::{Align, Bitmap, Canvas, Font, Gfx, Rect};
 use std::collections::HashMap;
 use win_hooks::{
     audio::{Audio, Volume},
-    bluetooth,
+    bluetooth, brightness, media,
     network::{self, Network},
     tray,
 };
@@ -29,6 +29,15 @@ pub enum Zone {
     Network,
     Volume,
     Extra(Extra),
+    Player(Part),
+}
+
+/// The song on the bar.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Part {
+    /// Opens the program that is playing.
+    Body,
+    Button(media::Command),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -52,6 +61,8 @@ pub struct Status {
     pub network_monitor: network::Monitor,
     /// Only while its icon is on the bar.
     pub bluetooth: Option<bluetooth::Monitor>,
+    pub brightness: Option<brightness::Control>,
+    pub media: Option<media::Monitor>,
     battery: Option<Battery>,
     pub tray: Vec<TrayView>,
     bitmaps: HashMap<u64, (u64, Bitmap)>,
@@ -68,6 +79,8 @@ impl Status {
             network: network::current(),
             network_monitor: network::Monitor::new(target, network_message),
             bluetooth: None,
+            brightness: None,
+            media: None,
             battery: None,
             tray: Vec::new(),
             bitmaps: HashMap::new(),
@@ -97,13 +110,32 @@ impl Status {
         self.battery = battery();
     }
 
-    /// Starts and stops what the chosen icons need.
-    pub fn configure(&mut self, area: &StatusArea, target: HWND, message: u32) {
-        let wanted = area.extra.contains(&Extra::Bluetooth);
+    /// Starts and stops what the chosen icons need. `messages` are the ones of
+    /// Bluetooth, the music and the brightness.
+    pub fn configure(&mut self, c: &Config, target: HWND, messages: [u32; 3]) {
+        let has = |e| c.status.extra.contains(&e);
+        let panel = has(Extra::Control);
+        let wanted = has(Extra::Bluetooth) || (panel && c.panel.connections);
         if wanted != self.bluetooth.is_some() {
-            self.bluetooth = wanted.then(|| bluetooth::Monitor::new(target, message));
+            self.bluetooth = wanted.then(|| bluetooth::Monitor::new(target, messages[0]));
+        }
+        let music = c.player.enabled || (panel && c.panel.music);
+        let spotify = c.player.source == Source::Spotify;
+        if !music {
+            self.media = None;
+        } else if self.media.as_ref().is_none_or(|m| m.only_spotify != spotify) {
+            self.media = Some(media::Monitor::new(target, messages[1], spotify));
+        }
+        let light = panel && c.panel.brightness;
+        if light != self.brightness.is_some() {
+            self.brightness = light.then(|| brightness::Control::new(target, messages[2]));
         }
         self.battery = battery();
+    }
+
+    /// What is playing, if the user wants to see it.
+    pub fn song(&self) -> Option<media::State> {
+        self.media.as_ref().map(|_| media::state()).filter(|s| !s.title.is_empty())
     }
 
     pub fn update_tray(&mut self, gfx: &Gfx, choice: &Tray) {
@@ -131,7 +163,8 @@ impl Status {
             z.push(Zone::More);
         }
         z.extend(self.tray.iter().filter(|t| t.promoted).map(|t| Zone::Tray(t.id)));
-        let extra = Extra::ALL.into_iter().filter(|e| area.extra.contains(e));
+        let last = [Extra::Control, Extra::Desktop];
+        let extra = Extra::ALL.into_iter().filter(|e| area.extra.contains(e) && !last.contains(e));
         // A desktop PC has no battery to show.
         z.extend(extra.filter(|e| *e != Extra::Battery || self.battery.is_some()).map(Zone::Extra));
         if area.network {
@@ -141,6 +174,11 @@ impl Status {
             z.push(Zone::Volume);
         }
         z
+    }
+
+    /// What goes after the clock.
+    pub fn last_zones(area: &StatusArea) -> Vec<Zone> {
+        [Extra::Control, Extra::Desktop].into_iter().filter(|e| area.extra.contains(e)).map(Zone::Extra).collect()
     }
 
     /// Icons that live in the card.
@@ -156,6 +194,8 @@ impl Status {
             Extra::Power => '\u{E7E8}',
             Extra::Battery => battery_glyph(self.battery.unwrap_or(Battery { percent: 100, plugged: false })),
             Extra::Bluetooth => BLUETOOTH,
+            // Drawn by hand.
+            Extra::Control | Extra::Desktop => ' ',
         }
     }
 
@@ -182,9 +222,30 @@ impl Status {
                 let on = bluetooth::state().on == Some(true);
                 glyph(c, BLUETOOTH, r, 15.0, if on { GLYPH } else { (1.0, 1.0, 1.0, 0.4) })
             }
+            Zone::Extra(Extra::Control) => switches(c, r, GLYPH),
+            Zone::Extra(Extra::Desktop) => {
+                let h = (r.h * 0.4).min(22.0);
+                c.fill(Rect::new(r.x + (r.w - 4.0) / 2.0, r.y + (r.h - h) / 2.0, 4.0, h), 2.0, (1.0, 1.0, 1.0, 0.38))
+            }
+            // Has its own drawing.
+            Zone::Player(_) => Ok(()),
             Zone::Extra(e) => glyph(c, self.extra_glyph(e), r, 15.0, GLYPH),
         }
     }
+}
+
+/// Two switches, one on each side.
+fn switches(c: &Canvas, r: Rect, color: (f32, f32, f32, f32)) -> Result<()> {
+    let (w, h) = (19.0, 8.0);
+    let (x, mid) = (r.x + (r.w - w) / 2.0, r.y + r.h / 2.0);
+    for (y, on) in [(mid - h - 1.25, false), (mid + 1.25, true)] {
+        for inset in [0.0, 0.5] {
+            c.stroke(Rect::new(x + inset, y + inset, w - inset * 2.0, h - inset * 2.0), h / 2.0 - inset, color)?;
+        }
+        let knob = Rect::new(if on { x + w - h } else { x }, y, h, h);
+        c.fill(knob, h / 2.0, color)?;
+    }
+    Ok(())
 }
 
 pub const BLUETOOTH: char = '\u{E702}';

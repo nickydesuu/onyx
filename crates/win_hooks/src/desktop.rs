@@ -9,7 +9,7 @@ use windows::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, WPARAM},
         System::{
-            Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED},
+            Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_APARTMENTTHREADED},
             DataExchange::IsClipboardFormatAvailable,
         },
         UI::{
@@ -62,6 +62,16 @@ pub fn refresh() {
 
 pub fn toggle_icons() {
     command(CMD_TOGGLE_ICONS);
+}
+
+/// Hides every window, or brings them back, like the end of the taskbar of
+/// Windows. Off the main thread, since Explorer does it.
+pub fn show_desktop() {
+    std::thread::spawn(|| unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let shell: Result<IShellDispatch4> = CoCreateInstance(&Shell, None, CLSCTX_ALL);
+        let _ = shell.and_then(|s| s.ToggleDesktop());
+    });
 }
 
 pub fn icons_visible() -> bool {

@@ -1,7 +1,7 @@
 import { AboutSlint, ListView, ScrollView } from "std-widgets.slint";
 import {
     Cfg, Ink, MonitorInfo, Preset, TrayApp, Label, Hint, Glyph, Card, Toggle, Row, Slider, Segmented, Action, Preview, Field, Tile,
-    ColorCard, StartIcon,
+    ColorCard, StartIcon, StyleTile, Switches,
 } from "widgets.slint";
 
 export { Cfg, MonitorInfo, Preset, TrayApp }
@@ -165,6 +165,7 @@ export component Studio inherits Window {
                 NavItem { icon: "\u{e771}"; text: Cfg.t("Aspecto", "Appearance"); selected: root.page == 1; clicked => { root.page = 1; } }
                 NavItem { icon: "\u{e80a}"; text: Cfg.t("Iconos", "Icons"); selected: root.page == 7; clicked => { root.page = 7; } }
                 NavItem { icon: "\u{e823}"; text: Cfg.t("Reloj", "Clock"); selected: root.page == 8; clicked => { root.page = 8; } }
+                NavItem { icon: "\u{e8d6}"; text: Cfg.t("Panel y música", "Panel and music"); selected: root.page == 9; clicked => { root.page = 9; } }
                 NavItem { icon: "\u{e7f4}"; text: Cfg.t("Monitores", "Displays"); selected: root.page == 2; clicked => { root.page = 2; } }
                 NavItem { icon: "\u{e945}"; text: Cfg.t("Comportamiento", "Behavior"); selected: root.page == 3; clicked => { root.page = 3; } }
                 NavItem { icon: "\u{e7fc}"; text: Cfg.t("Juegos", "Games"); selected: root.page == 6; clicked => { root.page = 6; } }
@@ -416,6 +417,102 @@ export component Studio inherits Window {
                 }
             }
 
+            if root.page == 9: Page {
+                title: Cfg.t("Panel y música", "Panel and music");
+                Card {
+                    Row {
+                        title: Cfg.t("Conectar con Spotify", "Connect with Spotify");
+                        hint: Cfg.t("Lo que suena sale en la barra, con su carátula y sus botones. No hace falta iniciar sesión: basta con tener Spotify abierto en este PC.", "What is playing shows up on the bar, with its cover and buttons. No sign-in needed: just have Spotify open on this PC.");
+                        Toggle { on <=> Cfg.player-on; toggled => { Cfg.edited(); } }
+                    }
+                    Row {
+                        title: Cfg.t("Qué música mostrar", "Which music to show");
+                        hint: Cfg.t("«Cualquiera» incluye el navegador y otros reproductores.", "\"Any\" includes the browser and other players.");
+                        Segmented {
+                            cell: 108px;
+                            options: [Cfg.t("Solo Spotify", "Only Spotify"), Cfg.t("Cualquiera", "Any")];
+                            current: Cfg.player-any ? 1 : 0;
+                            picked(i) => { Cfg.player-any = i == 1; Cfg.edited(); }
+                        }
+                    }
+                    if Cfg.player-on: Row {
+                        title: Cfg.t("En el lugar del reloj", "In place of the clock");
+                        hint: Cfg.t("El reloj vuelve al cerrar el reproductor. Apagado, salen los dos.", "The clock comes back when the player closes. Off, both are shown.");
+                        Toggle { on <=> Cfg.player-hides-clock; toggled => { Cfg.edited(); } }
+                    }
+                    if Cfg.player-on: Row {
+                        title: Cfg.t("Carátula de fondo", "Cover as background");
+                        Toggle { on <=> Cfg.player-cover; toggled => { Cfg.edited(); } }
+                    }
+                    if Cfg.player-on: Row {
+                        title: Cfg.t("Ancho", "Width");
+                        Slider { value <=> Cfg.player-width; minimum: 180; maximum: 400; step: 5; suffix: " px"; edited => { Cfg.edited(); } }
+                    }
+                }
+                Card {
+                    Row {
+                        title: Cfg.t("Panel de control", "Control panel");
+                        hint: Cfg.t("Un botón junto al reloj que abre conexiones, sonido, brillo, música y temas. Vale para cualquier estilo de barra.", "A button next to the clock that opens connections, sound, brightness, music and themes. Works with every bar style.");
+                        HorizontalLayout {
+                            spacing: 14px;
+                            Switches { ink: Ink.dim; }
+                            Toggle { on <=> Cfg.show-control; toggled => { Cfg.edited(); } }
+                        }
+                    }
+                    if Cfg.show-control: Row { title: Cfg.t("Red y Bluetooth", "Network and Bluetooth"); Toggle { on <=> Cfg.panel-connections; toggled => { Cfg.edited(); } } }
+                    if Cfg.show-control: Row { title: Cfg.t("Volumen", "Volume"); Toggle { on <=> Cfg.panel-volume; toggled => { Cfg.edited(); } } }
+                    if Cfg.show-control: Row {
+                        title: Cfg.t("Brillo", "Brightness");
+                        hint: Cfg.t("Solo sale en los monitores que dejan cambiarlo.", "Only on displays that let it be changed.");
+                        Toggle { on <=> Cfg.panel-brightness; toggled => { Cfg.edited(); } }
+                    }
+                    if Cfg.show-control: Row { title: Cfg.t("Música", "Music"); Toggle { on <=> Cfg.panel-music; toggled => { Cfg.edited(); } } }
+                }
+                if Cfg.show-control: Card {
+                    Row {
+                        title: Cfg.t("Temas a mano", "Themes at hand");
+                        hint: Cfg.t("Hasta tres, para cambiar de aspecto desde el panel.", "Up to three, to switch looks from the panel.");
+                    }
+                    for row in Math.ceil(Cfg.presets.length / 4): HorizontalLayout {
+                        spacing: 10px;
+                        for col in 4: spot := Rectangle {
+                            horizontal-stretch: 1;
+                            height: 38px;
+                            property <int> n: row * 4 + col;
+                            if self.n < Cfg.presets.length: Tile {
+                                width: 100%;
+                                height: 100%;
+                                selected: Cfg.panel-themes[spot.n];
+                                label: Cfg.presets[spot.n].name;
+                                clicked => { Cfg.panel-theme-clicked(spot.n); }
+                                Rectangle {
+                                    x: 11px;
+                                    width: 10px;
+                                    height: 10px;
+                                    border-radius: 5px;
+                                    background: Cfg.presets[spot.n].accent;
+                                }
+                                Label {
+                                    x: 29px;
+                                    width: parent.width - 35px;
+                                    height: 100%;
+                                    text: Cfg.presets[spot.n].name;
+                                    font-size: 12px;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+                Card {
+                    Row {
+                        title: Cfg.t("Mostrar el escritorio", "Show the desktop");
+                        hint: Cfg.t("Una marca al final de la barra: al pulsarla se esconden todas las ventanas, y otra vez las devuelve.", "A mark at the end of the bar: one click hides every window, another brings them back.");
+                        Toggle { on <=> Cfg.show-desktop; toggled => { Cfg.edited(); } }
+                    }
+                }
+            }
+
             if root.page == 8: Page {
                 title: Cfg.t("Reloj", "Clock");
                 Card {
@@ -523,14 +620,19 @@ export component Studio inherits Window {
                         title: Cfg.t("Barra en este monitor", "Bar on this display");
                         Toggle { on <=> Cfg.enabled; toggled => { Cfg.edited(); } }
                     }
-                    if Cfg.enabled: Row {
-                        title: Cfg.t("Estilo", "Style");
-                        Segmented {
-                            cell: 118px;
-                            options: [Cfg.t("Dock flotante", "Floating dock"), Cfg.t("Borde a borde", "Edge to edge")];
-                            current: Cfg.dock ? 0 : 1;
-                            picked(i) => {
-                                Cfg.dock = i == 0;
+                    if Cfg.enabled: HorizontalLayout {
+                        spacing: 12px;
+                        for name[i] in [Cfg.t("1 · Dock flotante", "1 · Floating dock"), Cfg.t("2 · Cápsula de cristal", "2 · Glass capsule"), Cfg.t("3 · Borde a borde", "3 · Edge to edge")]: StyleTile {
+                            kind: i;
+                            label: name;
+                            selected: Cfg.bar-style == i;
+                            clicked => {
+                                // The capsule is meant to have them; they can be turned off later.
+                                if (i == 1 && Cfg.bar-style != 1) {
+                                    Cfg.show-control = true;
+                                    Cfg.show-desktop = true;
+                                }
+                                Cfg.bar-style = i;
                                 Cfg.edited();
                             }
                         }
@@ -540,7 +642,7 @@ export component Studio inherits Window {
                         hint: Cfg.t("Aparece al llevar el ratón al borde inferior. Protege las pantallas OLED.", "Appears when the mouse reaches the bottom edge. Protects OLED displays.");
                         Toggle { on <=> Cfg.auto-hide; toggled => { Cfg.edited(); } }
                     }
-                    if Cfg.enabled && Cfg.dock && !Cfg.auto-hide: Row {
+                    if Cfg.enabled && Cfg.floats && !Cfg.auto-hide: Row {
                         title: Cfg.t("Estirar al maximizar", "Stretch under maximized windows");
                         hint: Cfg.t("El dock pasa a ocupar todo el ancho mientras haya una ventana maximizada.", "The dock fills the whole width while a window is maximized.");
                         Toggle { on <=> Cfg.stretch; toggled => { Cfg.edited(); } }

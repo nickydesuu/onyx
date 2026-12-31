@@ -18,6 +18,9 @@ Barra de tareas y lanzador para Windows 11, escritos en Rust. Sustituyen a los d
 - **Español e inglés**, se elige en el configurador.
 - **Bloquear, suspender, reiniciar o apagar** desde el lanzador o con clic derecho en una zona vacía de la barra.
 - **Junto al reloj:** iconos de otros programas, red y volumen. La rueda sobre el altavoz cambia el volumen; el clic abre un panel. Bajando la rueda dentro del panel aparece el volumen de cada app. El icono de red muestra tu conexión y las redes wifi cercanas. Se pueden añadir Bluetooth, ajustes, recortes y más.
+- **Tres estilos de barra:** dock flotante, cápsula de cristal o borde a borde.
+- **Panel de control** (opcional) con red, Bluetooth, volumen, brillo, música y temas en una sola tarjeta.
+- **Spotify en la barra** (opcional): carátula, título, progreso y botones, sin iniciar sesión. También vale para otros reproductores.
 - **A tu gusto:** colores, temas, tipografía, espacio entre apps, icono de inicio (o tu propia imagen) y formato del reloj.
 - **Clic derecho en el escritorio:** menú propio en el fondo. Sobre un icono sale el de Windows; con Mayús, también en el fondo.
 - **En los juegos se aparta:** a pantalla completa retira los ganchos de teclado y ratón y las barras, y la tecla Windows abre el Inicio normal. Con navegadores y reproductores de vídeo conocidos, la tecla sigue abriendo Onyx.

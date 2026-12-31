@@ -4,12 +4,13 @@
 use crate::{push, resize, Gfx, Rect, Rgba};
 use windows::{
     core::{h, Interface, Result, HSTRING},
-    UI::Composition::*,
+    UI::{Color, Composition::*},
 };
 use windows_numerics::{Vector2, Vector3};
 
 pub struct Shape {
     pub visual: ContainerVisual,
+    sheets: ContainerVisual,
     /// Both the clip and the border follow it, so they cannot drift apart.
     outline: CompositionRoundedRectangleGeometry,
 }
@@ -43,7 +44,23 @@ impl Gfx {
         resize(&border, w, h)?;
         border.Shapes()?.Append(&stroke)?;
         push(&visual, &border)?;
-        Ok(Shape { visual, outline })
+        Ok(Shape { visual, sheets, outline })
+    }
+
+    /// Light falling on the glass from above. `w` and `h` as in `shape`.
+    pub fn shine(&self, s: &Shape, w: f32, h: f32) -> Result<()> {
+        let c = &self.compositor;
+        let brush = c.CreateLinearGradientBrush()?;
+        brush.SetStartPoint(Vector2 { X: 0.5, Y: 0.0 })?;
+        brush.SetEndPoint(Vector2 { X: 0.5, Y: 1.0 })?;
+        for (at, a) in [(0.0, 70), (0.12, 34), (0.55, 10), (1.0, 26)] {
+            let white = Color { A: a, R: 255, G: 255, B: 255 };
+            brush.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, white)?)?;
+        }
+        let v = c.CreateSpriteVisual()?;
+        v.SetBrush(&brush)?;
+        resize(&v, w, h)?;
+        push(&s.sheets, &v)
     }
 
     /// Moves to `r` (pixels). The border sits half a line inside.

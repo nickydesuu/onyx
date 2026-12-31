@@ -7,7 +7,7 @@ use crate::{
     launcher::{self, Command, Launcher},
     log,
     menu::{Action, AppInfo, Menu},
-    status::{Status, Zone},
+    status::{Part, Status, Zone},
     studio,
     win,
 };
@@ -23,7 +23,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
 };
-use win_hooks::{apps, bluetooth, clock, desktop, games, keyboard, monitors, mouse, network, taskbar, tray};
+use win_hooks::{apps, bluetooth, clock, desktop, games, keyboard, media, monitors, mouse, network, taskbar, tray};
 use windows::{
     core::{w, Result},
     Win32::{
@@ -54,6 +54,11 @@ const MSG_RELOAD: u32 = WM_APP + 18;
 const MSG_MENU: u32 = WM_APP + 19;
 const MSG_START: u32 = WM_APP + 20;
 const MSG_BLUETOOTH: u32 = WM_APP + 21;
+const MSG_MEDIA: u32 = WM_APP + 22;
+const MSG_BRIGHTNESS: u32 = WM_APP + 23;
+
+/// What Status::configure answers with.
+const STATUS_MESSAGES: [u32; 3] = [MSG_BLUETOOTH, MSG_MEDIA, MSG_BRIGHTNESS];
 
 const TIMER_CLOCK: usize = 1;
 const TIMER_WINDOWS: usize = 2;
@@ -74,6 +79,9 @@ pub struct Shared {
     pub status: Status,
     /// `None` means the shell had no icon for that key.
     pub icons: HashMap<String, Option<Bitmap>>,
+    /// Picture of the song, and which one it is.
+    pub cover: Option<Bitmap>,
+    cover_id: u64,
     wanted: RefCell<HashSet<String>>,
 }
 
@@ -95,23 +103,40 @@ impl Shared {
     /// Picture for the button that opens the launcher: `None` if it is drawn,
     /// `Some(None)` while it loads.
     pub fn start_picture(&self) -> Option<Option<Bitmap>> {
-        let path = match self.config.launcher.icon {
-            StartIcon::Onyx => std::env::current_exe().ok()?.to_string_lossy().into_owned(),
-            StartIcon::Image if !self.config.launcher.image.is_empty() => self.config.launcher.image.clone(),
+        let launcher = &self.config.launcher;
+        let ink = self.config.theme.text_rgb();
+        let (key, request) = match launcher.icon {
+            StartIcon::Onyx => {
+                let key = format!("start:logo:{ink:?}");
+                (key.clone(), Request::Logo { key, ink })
+            }
+            StartIcon::Image if !launcher.image.is_empty() => {
+                let key = format!("start:{}", launcher.image);
+                (key.clone(), Request::Picture { key, path: launcher.image.clone() })
+            }
             _ => return None,
         };
-        let key = format!("start:{path}");
         if self.wanted.borrow_mut().insert(key.clone()) {
-            self.loader.request(if self.config.launcher.icon == StartIcon::Onyx {
-                Request::Icon { key: key.clone(), sources: vec![path] }
-            } else {
-                Request::Picture { key: key.clone(), path }
-            });
+            self.loader.request(request);
         }
         match self.icons.get(&key) {
             None => Some(None),
             Some(None) => None,
             Some(Some(bmp)) => Some(Some(bmp.clone())),
+        }
+    }
+
+    /// Asks for the picture of the song if it is another one.
+    fn want_cover(&mut self) {
+        let song = self.status.song().unwrap_or_default();
+        if song.cover == self.cover_id {
+            return;
+        }
+        self.cover_id = song.cover;
+        match media::cover().filter(|_| song.cover != 0) {
+            // The old one stays until the new one is ready.
+            Some(file) => self.loader.request(Request::Cover { key: cover_key(song.cover), file, spotify: song.is_spotify() }),
+            None => self.cover = None,
         }
     }
 
@@ -122,6 +147,10 @@ impl Shared {
             self.loader.request(Request::Icon { key: key.to_string(), sources });
         }
     }
+}
+
+fn cover_key(id: u64) -> String {
+    format!("cover:{id}")
 }
 
 struct App {
@@ -202,10 +231,12 @@ pub fn run() -> Result<()> {
             loader: Loader::new(control, MSG_REPLY, ICON_PX),
             status: Status::new(control, MSG_AUDIO, MSG_NETWORK),
             icons: HashMap::new(),
+            cover: None,
+            cover_id: 0,
             wanted: RefCell::default(),
         };
         shared.dress();
-        shared.status.configure(&shared.config.status, control, MSG_BLUETOOTH);
+        shared.status.configure(&shared.config, control, STATUS_MESSAGES);
         let launcher = Launcher::new(&shared)?;
         let flyout = Flyout::new(&shared)?;
         let menu = Menu::new(&shared)?;
@@ -427,6 +458,64 @@ impl App {
         report(self.flyout.paint(&self.shared));
     }
 
+    fn song_changed(&mut self) {
+        for b in &mut self.bars {
+            report(b.update_song(&self.shared));
+        }
+        if self.flyout.open == Some(Card::Control) {
+            report(self.flyout.paint(&self.shared));
+        }
+    }
+
+    fn song_order(&self, c: media::Command) {
+        if let Some(m) = &self.shared.status.media {
+            m.order(c);
+        }
+    }
+
+    /// Brings the program that is playing to the front, or opens it again if it
+    /// is hidden next to the clock.
+    fn open_player(&self) {
+        let app = media::state().app;
+        let is_it = |w: &&apps::AppWindow| {
+            let program = w.exe.rsplit('\\').next().unwrap_or_default();
+            w.app_id.as_deref() == Some(app.as_str()) || program.eq_ignore_ascii_case(&app)
+        };
+        if let Some(w) = self.windows.iter().find(is_it) {
+            apps::activate(w.hwnd);
+        } else if app.to_lowercase().contains("spotify") {
+            launcher::open("spotify:".into());
+        } else if app.contains('!') {
+            launcher::open(format!("{APPS_FOLDER}{app}"));
+        }
+    }
+
+    /// What the control panel shows, for the display of `bar`.
+    fn fill_panel(&mut self, bar: HWND) {
+        let Some(screen) = self.bars.iter().find(|b| b.hwnd == bar).map(|b| b.monitor.handle) else { return };
+        self.flyout.screen = screen;
+        self.flyout.read_light();
+        self.flyout.set_network(network::state());
+        self.flyout.set_bluetooth(bluetooth::state());
+        if let Some(b) = &self.shared.status.brightness {
+            b.refresh(screen);
+        }
+        if let Some(b) = &self.shared.status.bluetooth {
+            b.refresh();
+        }
+    }
+
+    /// From the control panel to the whole card of one of its parts.
+    fn turn_card(&mut self, card: Card) {
+        if card == Card::Network {
+            self.shared.status.network_monitor.look_around(true);
+        }
+        report(self.flyout.turn_to(&self.shared, card));
+        if matches!(card, Card::Network | Card::Bluetooth) {
+            unsafe { SetTimer(Some(self.flyout.hwnd), flyout::TIMER_REFRESH, 2500, None) };
+        }
+    }
+
     fn close_card(&mut self) {
         if self.flyout.open.is_some() {
             self.flyout_closed = std::time::Instant::now();
@@ -522,6 +611,11 @@ impl App {
                 self.holder = bar;
                 return report(self.menu.show_power(&self.shared, x, top));
             }
+            Extra::Control => {
+                self.fill_panel(bar);
+                return self.open_card(Card::Control, x, bar);
+            }
+            Extra::Desktop => return desktop::show_desktop(),
             Extra::Screenshot => "ms-screenclip:",
             Extra::Settings => "ms-settings:",
             Extra::Tasks => "taskmgr.exe",
@@ -542,6 +636,14 @@ impl App {
             match r {
                 Reply::Icon { key, size, pixels } => {
                     let bmp = (!pixels.is_empty()).then(|| self.shared.gfx.bitmap(&pixels, size, size).ok()).flatten();
+                    if key.starts_with("cover:") {
+                        // Skipped songs can still be arriving.
+                        if key == cover_key(self.shared.cover_id) {
+                            self.shared.cover = bmp;
+                            self.song_changed();
+                        }
+                        continue;
+                    }
                     self.shared.icons.insert(key, bmp);
                     icons = true;
                 }
@@ -603,6 +705,8 @@ impl App {
                     self.open_card(Card::Network, x, bar);
                 }
                 Zone::Extra(e) => self.extra(e, x, bar),
+                Zone::Player(Part::Body) => self.open_player(),
+                Zone::Player(Part::Button(c)) => self.song_order(c),
                 Zone::Tray(_) => {}
             },
             Click::Launcher => self.toggle_launcher(),
@@ -656,15 +760,21 @@ impl App {
         let old = std::mem::replace(&mut self.shared.config, config);
         let new = &self.shared.config;
         let clock_changed = new.clock != old.clock;
+        let theme_changed = new.theme != old.theme;
         let looks_changed = lang::choose(new.language)
-            || new.theme != old.theme
+            || theme_changed
             || clock_changed
             || new.status != old.status
+            || new.player != old.player
             || (new.launcher.icon, &new.launcher.image) != (old.launcher.icon, &old.launcher.image);
         self.shared.dress();
-        self.shared.status.configure(&self.shared.config.status, self.control, MSG_BLUETOOTH);
+        self.shared.status.configure(&self.shared.config, self.control, STATUS_MESSAGES);
+        self.shared.want_cover();
         if looks_changed {
             self.launcher.invalidate();
+        }
+        if theme_changed && self.flyout.open.is_some() {
+            report(self.flyout.redress(&self.shared));
         }
         if self.shared.config.tray != old.tray {
             self.shared.status.update_tray(&self.shared.gfx, &self.shared.config.tray);
@@ -780,13 +890,23 @@ impl App {
                 self.flyout.set_network(network::state());
                 if self.shared.status.update_network() {
                     self.status_changed();
-                } else if self.flyout.open == Some(Card::Network) {
+                } else if matches!(self.flyout.open, Some(Card::Network | Card::Control)) {
                     report(self.flyout.paint(&self.shared));
                 }
             }
             MSG_BLUETOOTH => {
                 self.flyout.set_bluetooth(bluetooth::state());
                 self.status_changed();
+            }
+            MSG_MEDIA => {
+                self.shared.want_cover();
+                self.song_changed();
+            }
+            MSG_BRIGHTNESS => {
+                self.flyout.read_light();
+                if self.flyout.open == Some(Card::Control) {
+                    report(self.flyout.paint(&self.shared));
+                }
             }
             MSG_RELOAD => self.reload(),
             MSG_TRAY => unsafe {
@@ -979,7 +1099,7 @@ impl App {
                 // Wheel positions are in screen pixels.
                 let mut p = windows::Win32::Foundation::POINT { x, y };
                 let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut p) };
-                if b.zone_at(p.x, p.y) == Some(Zone::Volume) {
+                if matches!(b.zone_at(p.x, p.y), Some(Zone::Volume | Zone::Extra(Extra::Control))) {
                     self.scroll_volume((wp.0 >> 16) as i16 as i32);
                 }
             }
@@ -1114,6 +1234,17 @@ impl App {
                     WM_LBUTTONUP => {
                         let page = match f.click(s, x, y) {
                             Some(Hit::Mixer) => return self.toggle_mixer(),
+                            Some(Hit::Open(card)) => return self.turn_card(card),
+                            Some(Hit::Song(c)) => return self.song_order(c),
+                            Some(Hit::Theme(p)) => return self.change_config(|c| p.apply(&mut c.theme)),
+                            Some(Hit::Player) => {
+                                self.close_card();
+                                return self.open_player();
+                            }
+                            Some(Hit::Studio) => {
+                                self.close_card();
+                                return self.command(Command::Config);
+                            }
                             Some(Hit::Bluetooth(on)) => {
                                 if let Some(b) = &s.status.bluetooth {
                                     b.turn(on);
@@ -1262,7 +1393,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
         msg,
         WM_KEYDOWN | WM_CHAR | WM_HOTKEY | WM_MOUSEMOVE | WM_MOUSELEAVE | WM_LBUTTONDOWN | WM_LBUTTONUP | WM_CLOSE | WM_TIMER
             | WM_DISPLAYCHANGE | MSG_LAUNCHER | MSG_REPLY | MSG_APPBAR | MSG_DEACTIVATED | MSG_WINDOWS
-            | MSG_AUDIO | MSG_NETWORK | MSG_TRAY | MSG_RELOAD | MSG_MENU | MSG_START | MSG_BLUETOOTH | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL
+            | MSG_AUDIO | MSG_NETWORK | MSG_TRAY | MSG_RELOAD | MSG_MENU | MSG_START | MSG_BLUETOOTH | MSG_MEDIA | MSG_BRIGHTNESS | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_RBUTTONUP | WM_MBUTTONUP | WM_MOUSEWHEEL
     ) || (msg != 0 && msg == TASKBAR_CREATED.get());
     if ours {
         let busy = APP.with(|a| match a.try_borrow_mut() {
@@ -1286,6 +1417,72 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Draws the bar in each style and the control panel to raw files in the
+    /// folder `ONYX_SHOTS`, with the settings in `ONYX_LOOKS`. Nothing shows up
+    /// on any display.
+    #[test]
+    #[ignore]
+    fn draws_to_files() {
+        unsafe extern "system" fn plain(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        let text = std::fs::read_to_string(std::env::var("ONYX_LOOKS").unwrap()).unwrap();
+        let dir = std::path::PathBuf::from(std::env::var("ONYX_SHOTS").unwrap());
+        let config = Config::parse(&text).unwrap();
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            win::register(Some(plain)).unwrap();
+            let control = win::create(w!("Onyx shots"), WS_EX_TOOLWINDOW, RECT::default()).unwrap();
+            lang::choose(config.language);
+            let mut s = Shared {
+                gfx: Gfx::new().unwrap(),
+                config,
+                loader: Loader::new(control, MSG_REPLY, ICON_PX),
+                status: Status::new(control, MSG_AUDIO, MSG_NETWORK),
+                icons: HashMap::new(),
+                cover: None,
+                cover_id: 0,
+                wanted: RefCell::default(),
+            };
+            s.dress();
+            s.status.configure(&s.config, control, STATUS_MESSAGES);
+            for p in &s.config.pin {
+                s.want_icon(&p.key, vec![p.target.clone(), p.key.clone()]);
+            }
+            let _ = s.start_picture();
+            let start = std::time::Instant::now();
+            while start.elapsed().as_millis() < 2500 {
+                s.want_cover();
+                while let Ok(Reply::Icon { key, size, pixels }) = s.loader.rx.try_recv() {
+                    let bmp = (!pixels.is_empty()).then(|| s.gfx.bitmap(&pixels, size, size).unwrap());
+                    if key.starts_with("cover:") { s.cover = bmp } else { drop(s.icons.insert(key, bmp)) }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let save = |name: &str, (w, h, pixels): (u32, u32, Vec<u8>)| {
+                std::fs::write(dir.join(format!("{name}_{w}x{h}.raw")), pixels).unwrap();
+            };
+            use shell_core::config::{BarRule, Style};
+            // Far away from every display.
+            let rect = RECT { left: -30_000, top: -30_000, right: -27_600, bottom: -28_650 };
+            for (name, style, h) in [("dock", Style::Dock, 56.0), ("capsule", Style::Capsule, 56.0), ("edge", Style::Edge, 44.0)] {
+                for player in [false, true] {
+                    s.config.player.enabled = player;
+                    let m = monitors::Monitor { handle: Default::default(), device_path: String::new(), rect, primary: false, scale: 1.5 };
+                    let rule = BarRule { style, height: h, icon_size: h - 24.0, auto_hide: true, ..Default::default() };
+                    let mut bar = Bar::new(&s, m, rule, MSG_APPBAR).unwrap();
+                    bar.update(&s, &[], HWND::default()).unwrap();
+                    let (w, h) = bar.size();
+                    save(&format!("{name}{}", player as u8), s.gfx.snapshot(w, h, 1.5, |c| bar.picture(&s, c)).unwrap());
+                }
+            }
+            let mut card = Flyout::new(&s).unwrap();
+            card.set_network(network::state());
+            card.set_bluetooth(bluetooth::state());
+            save("panel", s.gfx.snapshot(340.0, 420.0, 1.5, |c| card.picture(&s, c)).unwrap());
+        }
+    }
 
     /// Shows a bar and the Bluetooth card for some seconds on the last display,
     /// without taking the focus, with the settings file in `ONYX_LOOKS`:
@@ -1311,10 +1508,12 @@ mod tests {
                 loader: Loader::new(control, MSG_REPLY, ICON_PX),
                 status: Status::new(control, MSG_AUDIO, MSG_NETWORK),
                 icons: HashMap::new(),
+                cover: None,
+                cover_id: 0,
                 wanted: RefCell::default(),
             };
             s.dress();
-            s.status.configure(&s.config.status, control, MSG_BLUETOOTH);
+            s.status.configure(&s.config, control, STATUS_MESSAGES);
             let m = monitors::all().into_iter().min_by_key(|m| m.primary).unwrap();
             // Nothing else on that display has to move.
             let rule = shell_core::config::BarRule { auto_hide: true, ..s.config.secondary.clone() };

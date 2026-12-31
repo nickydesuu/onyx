@@ -1,8 +1,12 @@
-//! Card that opens above the bar: volume with its mixer, network, Bluetooth, or
-//! the extra tray icons.
+//! Card that opens above the bar: volume with its mixer, network, Bluetooth, the
+//! extra tray icons, or the control panel with a bit of everything.
+
+#[path = "panel.rs"]
+mod panel;
 
 use crate::{
     app::Shared,
+    bar::song_button,
     status::{glyph, paint_icon, volume_glyph, wifi_glyph, BLUETOOTH},
     win,
     win::tr,
@@ -12,12 +16,14 @@ use win_hooks::{
     apps,
     audio::{AppVolume, Output, Volume},
     bluetooth::State as BluetoothState,
+    brightness, media,
     network::{Network, State as NetworkState},
 };
 use windows::{
     core::{w, Result},
     Win32::{
         Foundation::{HWND, RECT},
+        Graphics::Gdi::HMONITOR,
         UI::WindowsAndMessaging::{SetTimer, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST},
     },
 };
@@ -65,6 +71,7 @@ pub enum Card {
     Network,
     Bluetooth,
     Tray,
+    Control,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -80,6 +87,13 @@ pub enum Hit {
     BluetoothSettings,
     /// Opens or closes the mixer.
     Mixer,
+    /// From the control panel to one of the others.
+    Open(Card),
+    Song(media::Command),
+    /// The program that is playing.
+    Player,
+    Theme(&'static shell_core::presets::Preset),
+    Studio,
 }
 
 /// What the wheel did over the card.
@@ -99,6 +113,7 @@ pub struct MixerRow {
 enum Grab {
     Master,
     App(usize),
+    Light,
 }
 
 pub struct Flyout {
@@ -115,6 +130,9 @@ pub struct Flyout {
     outputs: Option<Vec<Output>>,
     network: NetworkState,
     bluetooth: BluetoothState,
+    /// Display that the card is on, and its brightness if it can be changed.
+    pub screen: HMONITOR,
+    light: Option<f32>,
     /// First app, output or network on screen.
     scroll: usize,
     scale: f32,
@@ -146,6 +164,8 @@ impl Flyout {
             outputs: None,
             network: NetworkState::default(),
             bluetooth: BluetoothState::default(),
+            screen: HMONITOR::default(),
+            light: None,
             scroll: 0,
             scale: 1.0,
             size: (0.0, 0.0),
@@ -175,6 +195,18 @@ impl Flyout {
         s.gfx.spring_offset(&self.panel, 0.0, 0.0)
     }
 
+    /// For tests: the control panel without any window.
+    #[cfg(test)]
+    pub fn picture(&mut self, s: &Shared, c: &Canvas) -> Result<()> {
+        (self.open, self.light) = (Some(Card::Control), Some(0.81));
+        let h = self.plan(s).h;
+        let theme = &s.config.theme;
+        let r = Rect::new(0.0, 0.0, panel::WIDTH, h);
+        c.fill(r, panel::RADIUS, (0.0, 0.0, 0.0, if theme.glass { theme.tint.max(0.5) } else { 1.0 }))?;
+        c.stroke(r, panel::RADIUS, (1.0, 1.0, 1.0, 0.14))?;
+        self.paint_panel(s, c)
+    }
+
     /// For tests: in place at once, and without the focus.
     #[cfg(test)]
     pub fn show_quietly(&mut self, s: &Shared, card: Card, x: i32, bottom: i32, m: RECT, scale: f32) -> Result<()> {
@@ -182,6 +214,19 @@ impl Flyout {
         self.panel.SetOpacity(1.0)?;
         win::show(self.hwnd, true);
         win::set_topmost(self.hwnd, true);
+        self.paint(s)
+    }
+
+    /// Another card in the same place.
+    pub fn turn_to(&mut self, s: &Shared, card: Card) -> Result<()> {
+        self.open = Some(card);
+        (self.hover, self.scroll) = (None, 0);
+        self.redress(s)
+    }
+
+    /// The colors changed while it was open.
+    pub fn redress(&mut self, s: &Shared) -> Result<()> {
+        self.size = (0.0, 0.0);
         self.paint(s)
     }
 
@@ -266,6 +311,7 @@ impl Flyout {
                 let rows = n.div_ceil(tray_cols(n)) as f32;
                 (tray_width(n), rows * CELL + PAD * 2.0 + CAPTION - 4.0)
             }
+            Some(Card::Control) => (panel::WIDTH, self.plan(s).h),
             _ => (WIDTH, self.settings_link().y + LINK_H + 8.0),
         }
     }
@@ -295,13 +341,14 @@ impl Flyout {
         self.background.Children()?.RemoveAll()?;
         push(&self.panel, &self.background)?;
         push(&self.background, &shape.visual)?;
+        let radius = if self.open == Some(Card::Control) { panel::RADIUS } else { RADIUS };
         let full = Rect::new(0.0, 0.0, w, h);
         let before = old.1 * k;
         let grows = old.0 == size.0 && before < h;
         if grows {
-            s.gfx.morph(&shape, Rect::new(0.0, h - before, w, before), RADIUS * k, false)?;
+            s.gfx.morph(&shape, Rect::new(0.0, h - before, w, before), radius * k, false)?;
         }
-        s.gfx.morph(&shape, full, RADIUS * k, grows)?;
+        s.gfx.morph(&shape, full, radius * k, grows)?;
         self.shape = Some(shape);
         Ok(())
     }
@@ -323,6 +370,7 @@ impl Flyout {
             Card::Network => self.paint_network(c),
             Card::Bluetooth => self.paint_bluetooth(s, c),
             Card::Tray => self.paint_tray(s, c),
+            Card::Control => self.paint_panel(s, c),
         })
     }
 
@@ -569,11 +617,19 @@ impl Flyout {
     pub fn press(&mut self, s: &Shared, x: i32, y: i32) -> Result<()> {
         let (x, y) = self.at(x, y);
         self.hover = Some((x, y));
+        if self.open == Some(Card::Control) {
+            self.grab = self.panel_grab(s, x, y);
+            return self.hold(s);
+        }
         if self.open != Some(Card::Volume) || self.outputs.is_some() {
             return Ok(());
         }
         let near = |r: Rect| Rect::new(r.x - 10.0, r.y, r.w + 20.0, r.h).contains(x, y);
         self.grab = if near(MASTER) { Some(Grab::Master) } else { self.app_at(|_, r| near(r)).map(Grab::App) };
+        self.hold(s)
+    }
+
+    fn hold(&mut self, s: &Shared) -> Result<()> {
         if self.grab.is_some() {
             win::capture_mouse(self.hwnd);
             self.drag(s);
@@ -583,9 +639,17 @@ impl Flyout {
     }
 
     fn drag(&mut self, s: &Shared) {
-        let (Some(grab), Some((x, _)), Some(audio)) = (self.grab, self.hover, &s.status.audio) else { return };
-        let level = ((x - MASTER.x) / MASTER.w).clamp(0.0, 1.0);
+        let (Some(grab), Some((x, _))) = (self.grab, self.hover) else { return };
+        let level = match self.open {
+            Some(Card::Control) => Self::panel_level(x),
+            _ => ((x - MASTER.x) / MASTER.w).clamp(0.0, 1.0),
+        };
+        if grab == Grab::Light {
+            return self.set_light(s, level);
+        }
+        let Some(audio) = &s.status.audio else { return };
         match grab {
+            Grab::Light => {}
             Grab::Master => {
                 audio.set_level(level);
                 if s.status.volume.is_some_and(|v| v.muted) {
@@ -619,6 +683,7 @@ impl Flyout {
         let on = |r: Rect| r.contains(fx, fy);
         match self.open? {
             Card::Tray => self.icon_at(s, x, y).map(Hit::Icon),
+            Card::Control => self.panel_click(s, fx, fy),
             Card::Volume if on(self.settings_link()) => Some(Hit::SoundSettings),
             Card::Volume if on(DEVICE) => {
                 let list = s.status.audio.as_ref().filter(|_| self.outputs.is_none()).map(|a| a.outputs());
@@ -683,6 +748,7 @@ impl Flyout {
     pub fn wheel(&mut self, s: &Shared, delta: i32) -> Wheel {
         let down = delta < 0;
         let (total, shown) = match self.open {
+            Some(Card::Control) => return self.panel_wheel(s, down),
             Some(Card::Volume) if self.outputs.is_some() => {
                 (self.outputs.as_ref().map_or(0, Vec::len), OUTS_SHOWN)
             },
