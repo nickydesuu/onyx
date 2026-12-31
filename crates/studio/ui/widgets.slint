@@ -67,7 +67,6 @@ export global Cfg {
     // Icons next to the clock
     in-out property <bool> show-network: true;
     in-out property <bool> show-volume: true;
-    in-out property <bool> show-notifications: false;
     in-out property <bool> show-screenshot: false;
     in-out property <bool> show-settings: false;
     in-out property <bool> show-tasks: false;
@@ -672,7 +671,6 @@ export component Preview inherits Rectangle {
             width: self.preferred-width;
             height: 100%;
             padding-right: 12px;
-            if Cfg.show-notifications: StatusGlyph { text: "\u{ea8f}"; }
             if Cfg.show-screenshot: StatusGlyph { text: "\u{f406}"; }
             if Cfg.show-settings: StatusGlyph { text: "\u{e713}"; }
             if Cfg.show-tasks: StatusGlyph { text: "\u{e9d9}"; }

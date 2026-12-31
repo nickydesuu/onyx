@@ -8,7 +8,7 @@ Each section becomes the notes of its release, shown in Onyx Studio before updat
 - Many more colors: the bar, the texts and the accent, with ready-made ones or any other. Nine new themes, some of them light.
 - Choose the font, the space between apps, and the icon of the start button: eight to pick from, or your own picture.
 - The clock your way: seconds, AM/PM, date format, size, one or two lines.
-- Optional icons next to the clock: Bluetooth with its own card, Windows settings, notifications, screenshot, Task Manager, shut down and battery.
+- Optional icons next to the clock: Bluetooth with its own card, Windows settings, screenshot, Task Manager, shut down and battery.
 - Everything looks as before until you change it.
 - Downloading `onyx.exe` is now enough: it gets Onyx Studio by itself the first time it opens. Before, without `onyx-studio.exe` next to it, searching for Onyx tried to open the settings file, and Windows did not know what to open it with.
 

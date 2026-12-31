@@ -204,7 +204,6 @@ impl Default for Clock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Extra {
-    Notifications,
     Screenshot,
     Settings,
     Tasks,
@@ -215,8 +214,7 @@ pub enum Extra {
 
 impl Extra {
     /// In the order they take on the bar.
-    pub const ALL: [Self; 7] = [
-        Self::Notifications,
+    pub const ALL: [Self; 6] = [
         Self::Screenshot,
         Self::Settings,
         Self::Tasks,

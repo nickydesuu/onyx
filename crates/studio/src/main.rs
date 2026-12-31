@@ -519,7 +519,6 @@ fn show(window: &Studio, s: &State) {
     cfg.set_show_network(area.network);
     cfg.set_show_volume(area.volume);
     let has = |e| area.extra.contains(&e);
-    cfg.set_show_notifications(has(Extra::Notifications));
     cfg.set_show_screenshot(has(Extra::Screenshot));
     cfg.set_show_settings(has(Extra::Settings));
     cfg.set_show_tasks(has(Extra::Tasks));
@@ -587,7 +586,6 @@ fn read(window: &Studio, s: &mut State) {
         accent: cfg.get_clock_accent(),
     };
     let extra = Extra::ALL.into_iter().filter(|e| match e {
-        Extra::Notifications => cfg.get_show_notifications(),
         Extra::Screenshot => cfg.get_show_screenshot(),
         Extra::Settings => cfg.get_show_settings(),
         Extra::Tasks => cfg.get_show_tasks(),

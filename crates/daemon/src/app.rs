@@ -522,7 +522,6 @@ impl App {
                 self.holder = bar;
                 return report(self.menu.show_power(&self.shared, x, top));
             }
-            Extra::Notifications => "ms-actioncenter:",
             Extra::Screenshot => "ms-screenclip:",
             Extra::Settings => "ms-settings:",
             Extra::Tasks => "taskmgr.exe",

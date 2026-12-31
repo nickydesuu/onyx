@@ -395,7 +395,6 @@ export component Studio inherits Window {
                         Toggle { on <=> Cfg.show-bluetooth; toggled => { Cfg.edited(); } }
                     }
                     Row { title: Cfg.t("Ajustes de Windows", "Windows settings"); Toggle { on <=> Cfg.show-settings; toggled => { Cfg.edited(); } } }
-                    Row { title: Cfg.t("Notificaciones", "Notifications"); Toggle { on <=> Cfg.show-notifications; toggled => { Cfg.edited(); } } }
                     Row { title: Cfg.t("Recortar pantalla", "Screenshot"); Toggle { on <=> Cfg.show-screenshot; toggled => { Cfg.edited(); } } }
                     Row { title: Cfg.t("Administrador de tareas", "Task Manager"); Toggle { on <=> Cfg.show-tasks; toggled => { Cfg.edited(); } } }
                     Row { title: Cfg.t("Apagar o reiniciar", "Shut down or restart"); Toggle { on <=> Cfg.show-power; toggled => { Cfg.edited(); } } }

@@ -150,7 +150,6 @@ impl Status {
 
     fn extra_glyph(&self, e: Extra) -> char {
         match e {
-            Extra::Notifications => '\u{EA8F}',
             Extra::Screenshot => '\u{F406}',
             Extra::Settings => '\u{E713}',
             Extra::Tasks => '\u{E9D9}',

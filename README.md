@@ -18,7 +18,7 @@ A minimalist taskbar, launcher and desktop menu for Windows 11, written in Rust.
 - **Lock, sleep, restart or shut down** from the launcher or by right-clicking an empty part of the bar.
 - **Status area** with other programs' icons, network and volume. Scroll over the speaker to change the volume.
 - **Mixer** with the volume of each app, and a card with your connection and the Wi-Fi networks nearby.
-- **Yours to customize:** colors, themes, font, space between apps, start icon (or your own picture), clock format, and optional icons such as Bluetooth or notifications.
+- **Yours to customize:** colors, themes, font, space between apps, start icon (or your own picture), clock format, and optional icons such as Bluetooth or screenshots.
 - **Its own desktop menu**, with room for your own commands.
 - **Onyx Studio**, a visual editor that applies every change to the real bar at once. Nothing stays running when you close it.
 - **English and Spanish.**
