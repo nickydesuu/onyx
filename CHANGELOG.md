@@ -2,6 +2,14 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.7.0
+
+- The cards of the launcher are now a board: drag them around and stretch them in Onyx Studio, under Launcher.
+- Many more cards, up to 22: analog clock, day, countdown, next days of weather, sunrise, volume, processor, memory, disk, internet speed, battery, time on, folders, tools, themes, note and photo.
+- Clicking the song on the bar opens a big card with its picture, buttons, the volume of the player and a way to open it.
+- Fixed: after minimizing a window, the glass of the bar could keep showing it until something else moved.
+- Fixed: after changing the cards with the studio open, the old ones stayed behind the new ones.
+
 ## 0.6.3
 
 - Choose what the launcher opens with: most used apps, pinned ones first, all of them, a list from A to Z, or only the search box. In Onyx Studio, under Launcher.

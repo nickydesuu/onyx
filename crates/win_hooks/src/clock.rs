@@ -44,6 +44,49 @@ pub fn sample(pattern: &str) -> String {
     date(pattern, &unsafe { GetLocalTime() })
 }
 
+/// Hours, minutes and seconds.
+pub fn hands() -> (u32, u32, u32) {
+    let t = unsafe { GetLocalTime() };
+    (t.wHour as u32, t.wMinute as u32, t.wSecond as u32)
+}
+
+/// Days from today to a date such as "2027-12-31"; negative if it is over.
+pub fn days_until(date: &str) -> Option<i64> {
+    let t = unsafe { GetLocalTime() };
+    let (y, m, d) = parts(date)?;
+    Some(day_number(y, m, d) - day_number(t.wYear as i64, t.wMonth as i64, t.wDay as i64))
+}
+
+fn parts(date: &str) -> Option<(i64, i64, i64)> {
+    let n: Vec<i64> = date.trim().split('-').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+    let [y, m, d] = n[..] else { return None };
+    let real = (1..=9999).contains(&y) && (1..=12).contains(&m) && (1..=days_in(y as u32, m as u32) as i64).contains(&d);
+    real.then_some((y, m, d))
+}
+
+/// Counted from some day long ago.
+fn day_number(y: i64, m: i64, d: i64) -> i64 {
+    // Years that start in March leave the odd day of February for the end.
+    let (y, m) = if m < 3 { (y - 1, m + 9) } else { (y, m - 3) };
+    y * 365 + y / 4 - y / 100 + y / 400 + (m * 153 + 2) / 5 + d
+}
+
+/// Short name of the day of the week of a date.
+pub fn weekday(date_text: &str) -> String {
+    let Some((y, m, d)) = parts(date_text) else { return String::new() };
+    let t = SYSTEMTIME { wYear: y as u16, wMonth: m as u16, wDay: d as u16, ..Default::default() };
+    date("ddd", &t).trim_end_matches('.').to_string()
+}
+
+fn days_in(year: u32, month: u32) -> u32 {
+    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
+    match month {
+        2 => 28 + leap as u32,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    }
+}
+
 /// The current month, to draw a calendar.
 #[derive(Debug, PartialEq)]
 pub struct Month {
@@ -66,13 +109,7 @@ pub fn month() -> Month {
 }
 
 fn month_of(t: &SYSTEMTIME, start: u32) -> Month {
-    let (year, month) = (t.wYear as u32, t.wMonth as u32);
-    let leap = year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400));
-    let days = match month {
-        2 => 28 + leap as u32,
-        4 | 6 | 9 | 11 => 30,
-        _ => 31,
-    };
+    let days = days_in(t.wYear as u32, t.wMonth as u32);
     // Windows counts from Sunday; from here on, 0 is Monday.
     let today = (t.wDayOfWeek as u32 + 6) % 7;
     let first = (today + 35 - (t.wDay as u32 - 1)) % 7;
@@ -144,6 +181,20 @@ mod tests {
         assert_eq!(date("dd/MM/yyyy", &at(0, 0, 0)), "31/12/2026");
         assert_eq!((date("", &at(0, 0, 0)), date("  ", &at(0, 0, 0))), (String::new(), String::new()));
         assert!(date(&"d ".repeat(500), &at(0, 0, 0)).starts_with("31 31"));
+    }
+
+    #[test]
+    fn days_between_dates() {
+        let n = |t: &str| parts(t).map(|(y, m, d)| day_number(y, m, d));
+        assert_eq!(n("2027-01-01").unwrap() - n("2026-12-31").unwrap(), 1);
+        assert_eq!(n("2028-03-01").unwrap() - n("2028-02-28").unwrap(), 2);
+        assert_eq!(n("2027-12-31").unwrap() - n("2026-12-31").unwrap(), 365);
+        for bad in ["", "2027", "2027-13-01", "2027-02-29", "a-b-c", "31-12-2027"] {
+            assert_eq!(n(bad), None, "{bad}");
+        }
+        assert_eq!(weekday("2026-12-28"), weekday("2024-01-01"));
+        let t = unsafe { GetLocalTime() };
+        assert_eq!(days_until(&format!("{}-{}-{}", t.wYear, t.wMonth, t.wDay)), Some(0));
     }
 
     #[test]

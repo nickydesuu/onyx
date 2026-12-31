@@ -1,10 +1,10 @@
 import { AboutSlint, ListView, ScrollView } from "std-widgets.slint";
 import {
     Cfg, Ink, MonitorInfo, Preset, TrayApp, Label, Hint, Glyph, Card, Toggle, Row, Slider, Segmented, Action, Preview, Field, Tile,
-    ColorCard, StartIcon, StyleTile, Switches, HomeTile,
+    ColorCard, StartIcon, StyleTile, Switches, HomeTile, Board, CardInfo, KindInfo,
 } from "widgets.slint";
 
-export { Cfg, MonitorInfo, Preset, TrayApp }
+export { Cfg, MonitorInfo, Preset, TrayApp, CardInfo, KindInfo }
 
 component NavItem inherits Rectangle {
     in property <string> icon;
@@ -543,18 +543,50 @@ export component Studio inherits Window {
                 }
                 Card {
                     Row {
-                        title: Cfg.t("Widgets", "Widgets");
-                        hint: Cfg.t("Tarjetas encima de las apps. Enciende las que quieras.", "Cards above the apps. Turn on the ones you want.");
+                        title: Cfg.t("Tu tablero", "Your board");
+                        hint: Cfg.t("Sale encima de las apps. Arrastra los widgets para colocarlos y estíralos por la esquina.", "Shows above the apps. Drag the widgets around and stretch them by the corner.");
                     }
-                    Row { title: Cfg.t("Hora y fecha", "Time and date"); Toggle { on <=> Cfg.widget-clock; toggled => { Cfg.edited(); } } }
-                    Row { title: Cfg.t("El tiempo", "Weather"); Toggle { on <=> Cfg.widget-weather; toggled => { Cfg.edited(); } } }
-                    if Cfg.widget-weather: Row {
+                    Board { }
+                }
+                Card {
+                    Row {
+                        title: "Widgets";
+                        hint: Cfg.t("Pulsa para ponerlos o quitarlos.", "Click to add or remove them.");
+                    }
+                    for row in Math.ceil(Cfg.kinds.length / 4): HorizontalLayout {
+                        spacing: 10px;
+                        for col in 4: kind-slot := Rectangle {
+                            horizontal-stretch: 1;
+                            height: 42px;
+                            property <int> n: row * 4 + col;
+                            if self.n < Cfg.kinds.length: Tile {
+                                width: 100%;
+                                height: 100%;
+                                selected: Cfg.kinds[kind-slot.n].on;
+                                label: Cfg.kinds[kind-slot.n].name;
+                                clicked => { Cfg.card-toggled(kind-slot.n); }
+                                Glyph { x: 11px; width: 20px; height: 100%; text: Cfg.kinds[kind-slot.n].icon; font-size: 16px; color: Cfg.kinds[kind-slot.n].on ? Cfg.accent : Ink.dim; }
+                                Label {
+                                    x: 40px;
+                                    width: parent.width - 46px;
+                                    height: 100%;
+                                    text: Cfg.kinds[kind-slot.n].name;
+                                    font-size: 12.5px;
+                                    overflow: elide;
+                                    color: Cfg.kinds[kind-slot.n].on ? Ink.text : Ink.dim;
+                                }
+                            }
+                        }
+                    }
+                }
+                if Cfg.needs-city || Cfg.needs-note || Cfg.needs-date || Cfg.needs-photo: Card {
+                    if Cfg.needs-city: Row {
                         title: Cfg.t("Tu ciudad", "Your city");
                         hint: Cfg.place-state == 1 ? Cfg.t("Buscando…", "Searching…")
                             : Cfg.place-state == 2 ? Cfg.t("No la encuentro. Prueba con otro nombre.", "Not found. Try another name.")
                             : Cfg.place-state == 3 ? Cfg.t("No se ha podido conectar.", "Could not connect.")
                             : Cfg.place-name != "" ? Cfg.place-name
-                            : Cfg.t("Se consulta en open-meteo.com. Solo se envía la ciudad.", "Asked to open-meteo.com. Only the city is sent.");
+                            : Cfg.t("Escríbela y pulsa Buscar. El tiempo viene de open-meteo.com, que solo recibe la ciudad.", "Type it and press Search. The weather comes from open-meteo.com, which only gets the city.");
                         HorizontalLayout {
                             spacing: 10px;
                             Field { width: 170px; label: Cfg.t("Ciudad", "City"); text <=> Cfg.city; }
@@ -565,7 +597,7 @@ export component Studio inherits Window {
                             }
                         }
                     }
-                    if Cfg.widget-weather: Row {
+                    if Cfg.needs-city: Row {
                         title: Cfg.t("Grados", "Degrees");
                         Segmented {
                             cell: 60px;
@@ -574,16 +606,23 @@ export component Studio inherits Window {
                             picked(i) => { Cfg.fahrenheit = i == 1; Cfg.edited(); }
                         }
                     }
-                    Row { title: Cfg.t("Calendario", "Calendar"); Toggle { on <=> Cfg.widget-calendar; toggled => { Cfg.edited(); } } }
-                    Row {
-                        title: Cfg.t("Música", "Music");
-                        hint: Cfg.t("La canción y sus botones. En «Panel y música» eliges si solo Spotify o cualquiera.", "The song and its buttons. Choose Spotify or any player under \"Panel and music\".");
-                        Toggle { on <=> Cfg.widget-music; toggled => { Cfg.edited(); } }
+                    if Cfg.needs-note: Row {
+                        title: Cfg.t("Nota", "Note");
+                        Field { width: 340px; label: Cfg.t("Nota", "Note"); text <=> Cfg.note; edited => { Cfg.edited(); } }
                     }
-                    Row {
-                        title: Cfg.t("Estado del PC", "PC status");
-                        hint: Cfg.t("Procesador, memoria y disco.", "Processor, memory and disk.");
-                        Toggle { on <=> Cfg.widget-system; toggled => { Cfg.edited(); } }
+                    if Cfg.needs-date: Row {
+                        title: Cfg.t("Cuenta atrás", "Countdown");
+                        hint: Cfg.date-wrong ? Cfg.t("Escribe la fecha como 2027-06-21: año, mes y día.", "Write the date like 2027-06-21: year, month and day.") : Cfg.t("Qué esperas, y la fecha: año, mes y día.", "What you are waiting for, and the date: year, month and day.");
+                        HorizontalLayout {
+                            spacing: 10px;
+                            Field { width: 170px; label: Cfg.t("Nombre", "Name"); text <=> Cfg.countdown-name; edited => { Cfg.edited(); } }
+                            Field { width: 116px; label: Cfg.t("Fecha", "Date"); text <=> Cfg.countdown-date; edited => { Cfg.edited(); } }
+                        }
+                    }
+                    if Cfg.needs-photo: Row {
+                        title: Cfg.t("Foto", "Photo");
+                        hint: Cfg.photo == "" ? Cfg.t("La que quieras de tu PC.", "Any one on your PC.") : Cfg.photo;
+                        Action { text: Cfg.t("Elegir foto", "Choose a photo"); clicked => { Cfg.choose-photo(); } }
                     }
                 }
             }

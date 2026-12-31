@@ -11,6 +11,8 @@ use windows_numerics::{Vector2, Vector3};
 pub struct Shape {
     pub visual: ContainerVisual,
     sheets: ContainerVisual,
+    /// The blurred view of what is behind, and its size.
+    glass: Option<(SpriteVisual, Vector2)>,
     /// Both the clip and the border follow it, so they cannot drift apart.
     outline: CompositionRoundedRectangleGeometry,
 }
@@ -29,6 +31,7 @@ impl Gfx {
             list.push(self.glass()?);
         }
         list.push(self.solid(tint)?);
+        let blur = glass.then(|| (list[0].clone(), Vector2 { X: w, Y: h }));
         for sheet in &list {
             resize(sheet, w, h)?;
             push(&sheets, sheet)?;
@@ -44,7 +47,21 @@ impl Gfx {
         resize(&border, w, h)?;
         border.Shapes()?.Append(&stroke)?;
         push(&visual, &border)?;
-        Ok(Shape { visual, sheets, outline })
+        Ok(Shape { visual, sheets, glass: blur, outline })
+    }
+
+    /// Windows can leave the blur with the picture of a window that is no longer
+    /// there. While the glass changes it looks again, so this stretches it for a
+    /// moment, past the edge where it is not seen.
+    pub fn stir(&self, s: &Shape) -> Result<()> {
+        let Some((glass, size)) = &s.glass else { return Ok(()) };
+        let a = self.compositor.CreateVector2KeyFrameAnimation()?;
+        a.InsertKeyFrame(0.0, *size)?;
+        a.InsertKeyFrame(0.5, Vector2 { X: size.X, Y: size.Y + 4.0 })?;
+        a.InsertKeyFrame(1.0, *size)?;
+        // Longer than the animation of a window that closes or minimises.
+        a.SetDuration(windows::Foundation::TimeSpan { Duration: 7_000_000 })?;
+        glass.StartAnimation(h!("Size"), &a)
     }
 
     /// Light falling on the glass from above. `w` and `h` as in `shape`.

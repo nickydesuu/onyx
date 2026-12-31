@@ -1,8 +1,10 @@
 //! Card that opens above the bar: volume with its mixer, network, Bluetooth, the
-//! extra tray icons, or the control panel with a bit of everything.
+//! extra tray icons, the song, or the control panel with a bit of everything.
 
 #[path = "panel.rs"]
 mod panel;
+#[path = "song.rs"]
+mod song;
 
 use crate::{
     app::Shared,
@@ -72,6 +74,7 @@ pub enum Card {
     Bluetooth,
     Tray,
     Control,
+    Song,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -114,6 +117,8 @@ enum Grab {
     Master,
     App(usize),
     Light,
+    /// Volume of the player.
+    Song,
 }
 
 pub struct Flyout {
@@ -133,6 +138,8 @@ pub struct Flyout {
     /// Display that the card is on, and its brightness if it can be changed.
     pub screen: HMONITOR,
     light: Option<f32>,
+    /// What the player sounds like, on its card.
+    sound: Option<AppVolume>,
     /// First app, output or network on screen.
     scroll: usize,
     scale: f32,
@@ -166,6 +173,7 @@ impl Flyout {
             bluetooth: BluetoothState::default(),
             screen: HMONITOR::default(),
             light: None,
+            sound: None,
             scroll: 0,
             scale: 1.0,
             size: (0.0, 0.0),
@@ -193,6 +201,17 @@ impl Flyout {
         apps::activate(self.hwnd);
         s.gfx.fade(&self.panel, 1.0, 90)?;
         s.gfx.spring_offset(&self.panel, 0.0, 0.0)
+    }
+
+    /// For tests: the card of the song without any window.
+    #[cfg(test)]
+    pub fn song_picture(&mut self, s: &Shared, c: &Canvas) -> Result<()> {
+        self.open = Some(Card::Song);
+        self.read_sound(s);
+        let r = Rect::new(0.0, 0.0, WIDTH, song::HEIGHT);
+        c.fill(r, RADIUS, (0.0, 0.0, 0.0, s.config.theme.tint.max(0.5)))?;
+        c.stroke(r, RADIUS, (1.0, 1.0, 1.0, 0.14))?;
+        self.paint_song(s, c)
     }
 
     /// For tests: the control panel without any window.
@@ -312,6 +331,7 @@ impl Flyout {
                 (tray_width(n), rows * CELL + PAD * 2.0 + CAPTION - 4.0)
             }
             Some(Card::Control) => (panel::WIDTH, self.plan(s).h),
+            Some(Card::Song) => (WIDTH, song::HEIGHT),
             _ => (WIDTH, self.settings_link().y + LINK_H + 8.0),
         }
     }
@@ -371,6 +391,7 @@ impl Flyout {
             Card::Bluetooth => self.paint_bluetooth(s, c),
             Card::Tray => self.paint_tray(s, c),
             Card::Control => self.paint_panel(s, c),
+            Card::Song => self.paint_song(s, c),
         })
     }
 
@@ -621,6 +642,10 @@ impl Flyout {
             self.grab = self.panel_grab(s, x, y);
             return self.hold(s);
         }
+        if self.open == Some(Card::Song) {
+            self.grab = Self::song_grab(x, y);
+            return self.hold(s);
+        }
         if self.open != Some(Card::Volume) || self.outputs.is_some() {
             return Ok(());
         }
@@ -642,6 +667,7 @@ impl Flyout {
         let (Some(grab), Some((x, _))) = (self.grab, self.hover) else { return };
         let level = match self.open {
             Some(Card::Control) => Self::panel_level(x),
+            Some(Card::Song) => return self.set_song(s, Self::song_level(x), false),
             _ => ((x - MASTER.x) / MASTER.w).clamp(0.0, 1.0),
         };
         if grab == Grab::Light {
@@ -649,7 +675,7 @@ impl Flyout {
         }
         let Some(audio) = &s.status.audio else { return };
         match grab {
-            Grab::Light => {}
+            Grab::Light | Grab::Song => {}
             Grab::Master => {
                 audio.set_level(level);
                 if s.status.volume.is_some_and(|v| v.muted) {
@@ -684,6 +710,7 @@ impl Flyout {
         match self.open? {
             Card::Tray => self.icon_at(s, x, y).map(Hit::Icon),
             Card::Control => self.panel_click(s, fx, fy),
+            Card::Song => self.song_click(s, fx, fy),
             Card::Volume if on(self.settings_link()) => Some(Hit::SoundSettings),
             Card::Volume if on(DEVICE) => {
                 let list = s.status.audio.as_ref().filter(|_| self.outputs.is_none()).map(|a| a.outputs());
@@ -749,6 +776,10 @@ impl Flyout {
         let down = delta < 0;
         let (total, shown) = match self.open {
             Some(Card::Control) => return self.panel_wheel(s, down),
+            Some(Card::Song) => {
+                self.song_wheel(s, down);
+                return Wheel::Nothing;
+            }
             Some(Card::Volume) if self.outputs.is_some() => {
                 (self.outputs.as_ref().map_or(0, Vec::len), OUTS_SHOWN)
             },

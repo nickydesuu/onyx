@@ -2,7 +2,7 @@
 //! account. Nothing is asked unless the widget is on, and only the place is
 //! sent.
 
-use crate::http;
+use crate::{clock, http};
 use serde::Deserialize;
 use shell_core::config::Place;
 use std::{
@@ -18,14 +18,26 @@ use windows::Win32::{
 };
 
 /// In degrees Celsius.
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Report {
     pub now: f32,
-    pub high: f32,
-    pub low: f32,
     /// As numbered by the World Meteorological Organization.
     pub code: u32,
     pub day: bool,
+    /// Such as "08:38".
+    pub sunrise: String,
+    pub sunset: String,
+    /// Today and the next ones.
+    pub days: Vec<Day>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct Day {
+    /// Of the week, short.
+    pub name: String,
+    pub code: u32,
+    pub high: f32,
+    pub low: f32,
 }
 
 struct Known {
@@ -42,7 +54,7 @@ const FRESH: Duration = Duration::from_secs(20 * 60);
 const RETRY: Duration = Duration::from_secs(60);
 
 pub fn report(place: &Place) -> Option<Report> {
-    KNOWN.lock().ok()?.as_ref().filter(|k| k.place == *place)?.report
+    KNOWN.lock().ok()?.as_ref().filter(|k| k.place == *place)?.report.clone()
 }
 
 /// Asks again if what is known is old. Posts `message` with `value` when it
@@ -84,6 +96,10 @@ struct Current {
 
 #[derive(Deserialize)]
 struct Daily {
+    time: Vec<String>,
+    weather_code: Vec<u32>,
+    sunrise: Vec<String>,
+    sunset: Vec<String>,
     temperature_2m_max: Vec<f32>,
     temperature_2m_min: Vec<f32>,
 }
@@ -91,8 +107,8 @@ struct Daily {
 fn ask(p: &Place) -> Option<Report> {
     let url = format!(
         "https://api.open-meteo.com/v1/forecast?latitude={:.2}&longitude={:.2}\
-         &current=temperature_2m,weather_code,is_day&daily=temperature_2m_max,temperature_2m_min\
-         &forecast_days=1&timezone=auto",
+         &current=temperature_2m,weather_code,is_day&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset\
+         &forecast_days=7&timezone=auto",
         p.latitude, p.longitude
     );
     read(&http::get(&url, 1 << 20, |_| {}).ok()?)
@@ -102,11 +118,26 @@ fn read(json: &[u8]) -> Option<Report> {
     let f: Forecast = serde_json::from_slice(json).ok()?;
     Some(Report {
         now: f.current.temperature_2m,
-        high: *f.daily.temperature_2m_max.first()?,
-        low: *f.daily.temperature_2m_min.first()?,
         code: f.current.weather_code,
         day: f.current.is_day == 1,
+        sunrise: hour(&f.daily.sunrise),
+        sunset: hour(&f.daily.sunset),
+        days: (0..f.daily.time.len())
+            .map_while(|i| {
+                Some(Day {
+                    name: clock::weekday(&f.daily.time[i]),
+                    code: *f.daily.weather_code.get(i)?,
+                    high: *f.daily.temperature_2m_max.get(i)?,
+                    low: *f.daily.temperature_2m_min.get(i)?,
+                })
+            })
+            .collect(),
     })
+}
+
+/// Of the first one, written as "2026-12-31T08:38".
+fn hour(all: &[String]) -> String {
+    all.first().and_then(|t| t.split_once('T')).map(|t| t.1.to_string()).unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -153,8 +184,11 @@ mod tests {
     #[test]
     fn answers_are_read() {
         let json = br#"{"current":{"temperature_2m":6.4,"weather_code":3,"is_day":0},
-            "daily":{"temperature_2m_max":[10.2],"temperature_2m_min":[-2.6]}}"#;
-        assert_eq!(read(json), Some(Report { now: 6.4, high: 10.2, low: -2.6, code: 3, day: false }));
+            "daily":{"time":["2026-12-31","2027-01-01"],"weather_code":[3,61],"temperature_2m_max":[10.2,8],
+            "temperature_2m_min":[-2.6,1.5],"sunrise":["2026-12-31T08:38","x"],"sunset":["2026-12-31T17:58","x"]}}"#;
+        let r = read(json).unwrap();
+        assert_eq!((r.now, r.code, r.day, r.sunrise.as_str(), r.sunset.as_str()), (6.4, 3, false, "08:38", "17:58"));
+        assert_eq!((r.days.len(), r.days[1].code, r.days[1].high, r.days[0].low), (2, 61, 8.0, -2.6));
         assert_eq!(read(b"<html>"), None);
         let json = br#"{"results":[{"name":"Madrid","latitude":40.4,"longitude":-3.7,"country":"Spain"}]}"#;
         assert_eq!(city(json).unwrap().name, "Madrid, Spain");
@@ -169,7 +203,7 @@ mod tests {
         let place = find("Madrid", true).unwrap().unwrap();
         assert_eq!(place.name, "Madrid, España");
         let r = ask(&place).unwrap();
-        assert!(r.low <= r.high && (-40.0..60.0).contains(&r.now), "{r:?}");
+        assert!((-40.0..60.0).contains(&r.now) && r.days.len() == 7 && r.sunrise < r.sunset, "{r:?}");
         assert_eq!(find("zzzzqqqxx", true), Ok(None));
     }
 }

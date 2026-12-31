@@ -3,7 +3,8 @@
 use crate::{app::Shared, status::glyph, widgets, win, win::tr};
 use serde::{Deserialize, Serialize};
 use shell_core::{
-    config::{Home, Pin, Speed, Widget},
+    config::{Home, Pin, Speed},
+    presets::Preset,
     files, search, versions,
 };
 use shell_ui::{
@@ -68,6 +69,9 @@ pub enum Command {
     /// From the music card.
     Song(media::Command),
     Player,
+    /// From the cards with buttons.
+    Open(widgets::Shortcut),
+    Theme(&'static Preset),
 }
 
 const COMMANDS: [Command; 12] = [
@@ -99,7 +103,7 @@ impl Command {
             Self::Speed(Speed::Slow) => tr("Animaciones: lentas", "Animations: slow"),
             Self::Speed(Speed::Normal) => tr("Animaciones: normales", "Animations: normal"),
             Self::Speed(Speed::Fast) => tr("Animaciones: rápidas", "Animations: fast"),
-            Self::Song(_) | Self::Player => "",
+            Self::Song(_) | Self::Player | Self::Open(_) | Self::Theme(_) => "",
             Self::Speed(Speed::Off) => tr("Animaciones: ninguna", "Animations: off"),
         }
     }
@@ -140,7 +144,7 @@ impl Command {
             Self::Shutdown => '\u{E7E8}',
             Self::SignOut => '\u{F3B1}',
             Self::Speed(_) => '\u{EC4A}',
-            Self::Song(_) | Self::Player => '\u{E8D6}',
+            Self::Song(_) | Self::Player | Self::Open(_) | Self::Theme(_) => '\u{E8D6}',
         }
     }
 
@@ -187,6 +191,8 @@ pub struct Launcher {
     /// What fits on the display.
     room: f32,
     board: Option<Layer>,
+    /// Rows of cards that fit on the display.
+    rows: u32,
     meter: system::Meter,
     load: system::Load,
     /// Pointer over the cards.
@@ -240,6 +246,7 @@ impl Launcher {
             tallest: 0.0,
             room: 0.0,
             board: None,
+            rows: 0,
             meter: system::Meter::default(),
             load: system::Load::default(),
             over: None,
@@ -276,12 +283,12 @@ impl Launcher {
         // Newly installed apps show up without a restart.
         s.loader.request(Request::Apps);
         let l = &s.config.launcher;
-        if !l.widgets.is_empty() {
+        if !l.cards.is_empty() {
             self.load = self.meter.read();
             // Soon, to have something to compare the processor with.
             unsafe { SetTimer(Some(self.hwnd), TIMER_WIDGETS, 350, None) };
         }
-        if let Some(place) = l.place.as_ref().filter(|_| l.widgets.contains(&Widget::Weather)) {
+        if let Some(place) = l.place.as_ref().filter(|_| l.cards.iter().any(|c| c.kind.is_weather())) {
             weather::refresh(place, self.hwnd, WM_TIMER, TIMER_WIDGETS);
         }
 
@@ -300,8 +307,14 @@ impl Launcher {
         (self.scale, self.room, self.query) = (1.5, room, typed.encode_utf16().collect());
         self.search(s)?;
         self.scroll = scroll.min(self.furthest());
-        self.load = system::Load { cpu: 0.23, memory: 0.61, disk: 0.93 };
+        self.load = system::Load { cpu: 0.23, memory: 0.61, disk: 0.93, down: 3_400_000.0, up: 51_200.0 };
         Ok(self.height)
+    }
+
+    /// For tests: how many things hang from the panel.
+    #[cfg(test)]
+    pub fn layers(&self) -> i32 {
+        self.panel.Children().and_then(|c| c.Count()).unwrap()
     }
 
     #[cfg(test)]
@@ -312,14 +325,28 @@ impl Launcher {
         }
         self.draw(s, c)?;
         if self.query.is_empty() {
-            c.shifted(0.0, HEAD, |c| widgets::paint(s, c, W, self.load, None))?;
+            c.shifted(0.0, HEAD, |c| self.cards(s).paint(c))?;
         }
         Ok(())
     }
 
-    /// The settings changed.
-    pub fn invalidate(&mut self) {
-        self.board = None;
+    /// The settings changed. Closed, it is painted when it opens.
+    pub fn refresh(&mut self, s: &Shared) -> Result<()> {
+        self.drop_board()?;
+        if self.open {
+            self.frame(s);
+            self.paint_background(s)?;
+            self.search(s)?;
+        }
+        Ok(())
+    }
+
+    /// Off the screen too: forgetting the layer alone would leave it there.
+    fn drop_board(&mut self) -> Result<()> {
+        match self.board.take() {
+            Some(old) => self.panel.Children()?.Remove(&old.visual),
+            None => Ok(()),
+        }
     }
 
     /// Once per second while there are cards on screen.
@@ -405,11 +432,10 @@ impl Launcher {
     /// Shares out the height between the cards and the apps.
     fn frame(&mut self, s: &Shared) {
         let l = &s.config.launcher;
-        let cards = widgets::height(l.widgets.len());
-        let body = match l.home {
-            Home::Search => 0.0,
-            _ => (self.room - HEAD - FOOT - cards).clamp(CELL_H + 16.0, BODY),
-        };
+        let least = if l.home == Home::Search { 0.0 } else { CELL_H + 16.0 };
+        self.rows = widgets::rows_in(self.room - HEAD - FOOT - least);
+        let cards = widgets::height(&l.cards, self.rows);
+        let body = if least == 0.0 { 0.0 } else { (self.room - HEAD - FOOT - cards).clamp(least, BODY) };
         let home = HEAD + cards + body + FOOT;
         self.tallest = home.max(HEAD + BODY + FOOT);
         let typing = !self.query.is_empty();
@@ -552,12 +578,9 @@ impl Launcher {
 
     /// The cards, on their own layer: they change every second.
     pub fn paint_board(&mut self, s: &Shared) -> Result<()> {
-        let h = widgets::height(s.config.launcher.widgets.len());
+        let h = widgets::height(&s.config.launcher.cards, self.rows);
         if h == 0.0 || !self.query.is_empty() {
-            if let Some(old) = self.board.take() {
-                self.panel.Children()?.Remove(&old.visual)?;
-            }
-            return Ok(());
+            return self.drop_board();
         }
         if self.board.is_none() {
             let layer = s.gfx.layer(W, h, self.scale)?;
@@ -566,7 +589,11 @@ impl Launcher {
             self.board = Some(layer);
         }
         let Some(layer) = &self.board else { return Ok(()) };
-        s.gfx.draw(layer, |c| widgets::paint(s, c, W, self.load, self.over))
+        s.gfx.draw(layer, |c| self.cards(s).paint(c))
+    }
+
+    fn cards<'a>(&self, s: &'a Shared) -> widgets::View<'a> {
+        widgets::View { s, width: W, rows: self.rows, load: self.load, hover: self.over }
     }
 
     pub fn paint(&mut self, s: &Shared) -> Result<()> {
@@ -578,9 +605,7 @@ impl Launcher {
         push(&self.panel, &layer.visual)?;
         self.content = Some(layer);
         // Back on top of what was just painted.
-        if let Some(old) = self.board.take() {
-            self.panel.Children()?.Remove(&old.visual)?;
-        }
+        self.drop_board()?;
         self.paint_board(s)?;
         self.paint_selection(s)
     }
@@ -831,9 +856,9 @@ impl Launcher {
         }
         let (fx, fy) = (x as f32 / self.scale, y as f32 / self.scale);
         if self.board.is_some() && fy < self.area.y {
-            let chosen = widgets::click(s, W, fx, fy - HEAD);
-            // The buttons of the music leave it open.
-            if chosen.is_some_and(|c| !matches!(c, Command::Song(_))) {
+            let chosen = self.cards(s).click(fx, fy - HEAD);
+            // Music and looks are often changed more than once.
+            if chosen.is_some_and(|c| !matches!(c, Command::Song(_) | Command::Theme(_))) {
                 self.chose = true;
                 self.hide(s)?;
             }

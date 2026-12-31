@@ -7,7 +7,8 @@ mod system;
 mod update;
 
 use shell_core::{
-    config::{BarRule, Clock, Config, Extra, GameMode, Home, Panel, Player, Source, Speed, StartIcon, StatusArea, Style, Theme, Widget, AUTO},
+    board::{self, Card as BoardCard, Widget},
+    config::{BarRule, Clock, Config, Extra, GameMode, Home, Panel, Player, Source, Speed, StartIcon, StatusArea, Style, Theme, AUTO},
     files,
     lang::{self, tr, Language},
     presets::PRESETS,
@@ -182,6 +183,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let mut state = state.borrow_mut();
             read(&window, &mut state);
             speak(&window, state.config.language);
+            show_board(&window, &state.config.launcher.cards);
             samples(&window, &state.config.clock);
             show_picture(&window, &state.config.launcher.image);
             window.global::<Cfg>().set_dirty(state.config != state.original);
@@ -229,6 +231,16 @@ fn main() -> Result<(), slint::PlatformError> {
             window.global::<Cfg>().set_start_size(state.config.launcher.button_size());
             window.global::<Cfg>().set_dirty(state.config != state.original);
             save_soon();
+        }
+    });
+    connect_board(&window, &state, save_soon.clone());
+    cfg.on_choose_photo({
+        let window = window.as_weak();
+        move || {
+            let Some(path) = system::choose_picture(tr("Elige una foto", "Choose a photo")) else { return };
+            let Some(window) = window.upgrade() else { return };
+            window.global::<Cfg>().set_photo(path.into());
+            window.global::<Cfg>().invoke_edited();
         }
     });
     // Found on another thread; the answer waits here for the window.
@@ -506,6 +518,8 @@ fn speak(window: &Studio, l: Language) {
     if lang::choose(l) {
         let cfg = window.global::<Cfg>();
         cfg.set_es(lang::spanish());
+        // Its names are written here.
+        cfg.set_cards(ModelRc::default());
         cfg.set_monitors(ModelRc::new(VecModel::from(displays().1)));
     }
 }
@@ -524,6 +538,108 @@ fn samples(window: &Studio, c: &Clock) {
     if !cfg.get_date_samples().iter().eq(all.iter().cloned()) {
         cfg.set_date_samples(ModelRc::new(VecModel::from(all.to_vec())));
     }
+}
+
+/// Dragging, stretching, adding and removing the cards of the launcher.
+fn connect_board(window: &Studio, state: &Rc<RefCell<State>>, save_soon: impl Fn() + Clone + 'static) {
+    let cfg = window.global::<Cfg>();
+    // As it was when the drag began: what is pushed comes back afterwards.
+    let before: Rc<RefCell<Vec<BoardCard>>> = Rc::default();
+    cfg.on_card_grab({
+        let (state, before) = (state.clone(), before.clone());
+        move || *before.borrow_mut() = state.borrow().config.launcher.cards.clone()
+    });
+    let change_card = {
+        let (window, state, before) = (window.as_weak(), state.clone(), before.clone());
+        Rc::new(move |i: i32, change: &dyn Fn(&mut BoardCard)| {
+            let Some(window) = window.upgrade() else { return };
+            let mut cards = before.borrow().clone();
+            let Some(card) = cards.get_mut(i as usize) else { return };
+            change(card);
+            board::settle(&mut cards, Some(i as usize));
+            show_board(&window, &cards);
+            state.borrow_mut().config.launcher.cards = cards;
+        })
+    };
+    cfg.on_card_move({
+        let change_card = change_card.clone();
+        move |i, x, y| change_card(i, &|c| (c.x, c.y) = (x.max(0) as u32, y.max(0) as u32))
+    });
+    cfg.on_card_size(move |i, w, h| {
+        change_card(i, &|c| {
+            let room = board::COLUMNS - c.x;
+            (c.w, c.h) = ((w.max(1) as u32).min(room), h.max(1) as u32);
+        })
+    });
+    cfg.on_card_drop({
+        let (window, state, save_soon) = (window.as_weak(), state.clone(), save_soon.clone());
+        move || {
+            let Some(window) = window.upgrade() else { return };
+            let state = state.borrow();
+            window.global::<Cfg>().set_dirty(state.config != state.original);
+            save_soon();
+        }
+    });
+    cfg.on_card_toggled({
+        let (window, state, save_soon) = (window.as_weak(), state.clone(), save_soon.clone());
+        move |kind| {
+            let (Some(window), Some(kind)) = (window.upgrade(), Widget::ALL.get(kind as usize)) else { return };
+            let mut state = state.borrow_mut();
+            let cards = &mut state.config.launcher.cards;
+            if cards.iter().any(|c| c.kind == *kind) {
+                cards.retain(|c| c.kind != *kind);
+            } else {
+                board::add(cards, *kind);
+            }
+            board::settle(cards, None);
+            show_board(&window, cards);
+            window.global::<Cfg>().set_dirty(state.config != state.original);
+            save_soon();
+        }
+    });
+}
+
+/// The cards of the launcher and which ones can be added. The rows of the list
+/// are changed in place, so the one being dragged keeps the pointer.
+fn show_board(window: &Studio, cards: &[BoardCard]) {
+    let cfg = window.global::<Cfg>();
+    let rows: Vec<CardInfo> = cards
+        .iter()
+        .map(|c| {
+            let [min, _, max] = c.kind.sizes();
+            CardInfo {
+                kind: Widget::ALL.iter().position(|k| *k == c.kind).unwrap_or(0) as i32,
+                name: c.kind.name().into(),
+                icon: c.kind.icon().to_string().into(),
+                x: c.x as i32,
+                y: c.y as i32,
+                w: c.w as i32,
+                h: c.h as i32,
+                stretches: min != max,
+            }
+        })
+        .collect();
+    let now = cfg.get_cards();
+    if now.row_count() == rows.len() {
+        for (i, r) in rows.into_iter().enumerate() {
+            if now.row_data(i).as_ref() != Some(&r) {
+                now.set_row_data(i, r);
+            }
+        }
+    } else {
+        cfg.set_cards(ModelRc::new(VecModel::from(rows)));
+    }
+    cfg.set_board_rows(board::rows(cards) as i32);
+    let has = |w: Widget| cards.iter().any(|c| c.kind == w);
+    let kinds: Vec<KindInfo> =
+        Widget::ALL.map(|w| KindInfo { name: w.name().into(), icon: w.icon().to_string().into(), on: has(w) }).to_vec();
+    if !cfg.get_kinds().iter().eq(kinds.iter().cloned()) {
+        cfg.set_kinds(ModelRc::new(VecModel::from(kinds)));
+    }
+    cfg.set_needs_city(cards.iter().any(|c| c.kind.is_weather()));
+    cfg.set_needs_note(has(Widget::Note));
+    cfg.set_needs_date(has(Widget::Countdown));
+    cfg.set_needs_photo(has(Widget::Photo));
 }
 
 fn show_place(window: &Studio, c: &Config) {
@@ -588,14 +704,13 @@ fn show(window: &Studio, s: &State) {
     show_picture(window, &launcher.image);
     cfg.set_start_size(launcher.button_size());
     cfg.set_launcher_home(HOMES.iter().position(|h| *h == launcher.home).unwrap_or(0) as i32);
-    let shows = |w| launcher.widgets.contains(&w);
-    cfg.set_widget_clock(shows(Widget::Clock));
-    cfg.set_widget_weather(shows(Widget::Weather));
-    cfg.set_widget_calendar(shows(Widget::Calendar));
-    cfg.set_widget_music(shows(Widget::Music));
-    cfg.set_widget_system(shows(Widget::System));
     cfg.set_fahrenheit(launcher.fahrenheit);
     show_place(window, &s.config);
+    cfg.set_note(launcher.note.as_str().into());
+    cfg.set_countdown_name(launcher.countdown_name.as_str().into());
+    cfg.set_countdown_date(launcher.countdown_date.as_str().into());
+    cfg.set_photo(launcher.photo.as_str().into());
+    show_board(window, &launcher.cards);
 
     let c = &s.config.clock;
     cfg.set_clock_time(c.time);
@@ -690,15 +805,13 @@ fn read(window: &Studio, s: &mut State) {
     s.config.launcher.image = cfg.get_start_image().into();
     cfg.set_start_size(s.config.launcher.button_size());
     s.config.launcher.home = HOMES[(cfg.get_launcher_home().max(0) as usize).min(HOMES.len() - 1)];
-    let widgets = Widget::ALL.into_iter().filter(|w| match w {
-        Widget::Clock => cfg.get_widget_clock(),
-        Widget::Weather => cfg.get_widget_weather(),
-        Widget::Calendar => cfg.get_widget_calendar(),
-        Widget::Music => cfg.get_widget_music(),
-        Widget::System => cfg.get_widget_system(),
-    });
-    s.config.launcher.widgets = widgets.collect();
     s.config.launcher.fahrenheit = cfg.get_fahrenheit();
+    s.config.launcher.note = cfg.get_note().into();
+    s.config.launcher.countdown_name = cfg.get_countdown_name().into();
+    s.config.launcher.countdown_date = cfg.get_countdown_date().into();
+    s.config.launcher.photo = cfg.get_photo().into();
+    let date = &s.config.launcher.countdown_date;
+    cfg.set_date_wrong(!date.is_empty() && clock::days_until(date).is_none());
     s.config.clock = Clock {
         time: cfg.get_clock_time(),
         seconds: cfg.get_clock_seconds(),
@@ -821,10 +934,52 @@ mod tests {
         let cfg = window.global::<Cfg>();
         cfg.set_presets(ModelRc::new(VecModel::from(presets())));
         cfg.set_date_patterns(ModelRc::new(VecModel::from(DATES.map(slint::SharedString::from).to_vec())));
+        let mut config = config;
+        for k in [Widget::Clock, Widget::Weather, Widget::Calendar, Widget::Music, Widget::System, Widget::Note, Widget::Countdown, Widget::Photo] {
+            board::add(&mut config.launcher.cards, k);
+        }
+        config.launcher.cards.dedup_by_key(|c| c.kind);
+        board::settle(&mut config.launcher.cards, None);
         let state = State { original: config.clone(), config, monitors: Vec::new(), current: 0, tray: Vec::new() };
-        show(&window, &state);
+        let state = Rc::new(RefCell::new(state));
+        show(&window, &state.borrow());
+        let saves = Rc::new(std::cell::Cell::new(0));
+        connect_board(&window, &state, {
+            let saves = saves.clone();
+            move || saves.set(saves.get() + 1)
+        });
         window.show().unwrap();
         screen.set_size(slint::PhysicalSize::new(SIZE.0, SIZE.1));
+        // Drags the first card two columns to the right with a real pointer.
+        window.set_page(10);
+        slint::platform::update_timers_and_animations();
+        screen.draw_if_needed(|_| {});
+        use slint::platform::{PointerEventButton::Left, WindowEvent};
+        let at = |x: f32, y: f32| slint::LogicalPosition::new(x, y);
+        let first = |s: &Rc<RefCell<State>>| s.borrow().config.launcher.cards[0];
+        let start = first(&state);
+        // Somewhere on it, found by trying down the page.
+        let mut grabbed = None;
+        for y in (300..700).step_by(10) {
+            let p = at(330.0, y as f32);
+            window.window().dispatch_event(WindowEvent::PointerMoved { position: p });
+            window.window().dispatch_event(WindowEvent::PointerPressed { position: p, button: Left });
+            for step in 1..=24 {
+                let position = at(330.0 + step as f32 * 10.0, y as f32);
+                window.window().dispatch_event(WindowEvent::PointerMoved { position });
+            }
+            let moved = first(&state);
+            if moved != start {
+                grabbed = Some(moved);
+            }
+            let position = at(570.0, y as f32);
+            window.window().dispatch_event(WindowEvent::PointerReleased { position, button: Left });
+            if grabbed.is_some() {
+                break;
+            }
+        }
+        assert_eq!(grabbed.map(|c| c.x), Some(start.x + 2), "from {start:?}");
+        assert_eq!(saves.get(), 1);
         for (page, style) in [(0, 0), (1, 1), (2, 0), (2, 1), (2, 2), (7, 1), (8, 1), (9, 0), (9, 1), (10, 0)] {
             window.set_page(page);
             cfg.set_bar_style(style);

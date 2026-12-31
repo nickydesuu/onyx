@@ -22,6 +22,7 @@ const PICTURE_PX: u32 = 128;
 
 const LOGO_PX: u32 = 192;
 const COVER_PX: u32 = 320;
+const PHOTO_PX: u32 = 900;
 const LOGO: &[u8] = include_bytes!("mark.png");
 /// Icon of our own programs. Windows can take a while to notice a new one.
 const TILE: &[u8] = include_bytes!("tile.png");
@@ -41,6 +42,8 @@ pub enum Request {
     Icon { key: String, sources: Vec<String> },
     /// A picture file; also answers with an icon.
     Picture { key: String, path: String },
+    /// The middle of a picture file, as a square without gaps.
+    Photo { key: String, path: String },
     /// The logo in one color.
     Logo { key: String, ink: (f32, f32, f32) },
     /// The picture of a song, as the file itself. Spotify adds a frame with its
@@ -77,6 +80,9 @@ impl Loader {
                     },
                     Request::Picture { key, path } => {
                         Reply::Icon { key, size: PICTURE_PX, pixels: picture(&path, PICTURE_PX).unwrap_or_default() }
+                    }
+                    Request::Photo { key, path } => {
+                        Reply::Icon { key, size: PHOTO_PX, pixels: photo(&path, PHOTO_PX).unwrap_or_default() }
                     }
                     Request::Logo { key, ink } => {
                         Reply::Icon { key, size: LOGO_PX, pixels: logo(ink).unwrap_or_default() }
@@ -141,7 +147,21 @@ fn picture(path: &str, size: u32) -> Result<Vec<u8>> {
     unsafe {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let file = wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
-        square(&wic, &file, size, false)
+        square(&wic, &file, size, Cut::None)
+    }
+}
+
+enum Cut {
+    None,
+    Spotify,
+    Middle,
+}
+
+fn photo(path: &str, size: u32) -> Result<Vec<u8>> {
+    unsafe {
+        let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+        let file = wic.CreateDecoderFromFilename(&HSTRING::from(path), None, GENERIC_READ, WICDecodeMetadataCacheOnDemand)?;
+        square(&wic, &file, size, Cut::Middle)
     }
 }
 
@@ -150,7 +170,7 @@ fn from_memory(file: &[u8], size: u32, spotify: bool) -> Result<Vec<u8>> {
         let wic: IWICImagingFactory = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
         let stream = SHCreateMemStream(Some(file)).ok_or_else(windows::core::Error::empty)?;
         let file = wic.CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?;
-        square(&wic, &file, size, spotify)
+        square(&wic, &file, size, if spotify { Cut::Spotify } else { Cut::None })
     }
 }
 
@@ -164,7 +184,7 @@ fn logo(ink: (f32, f32, f32)) -> Result<Vec<u8>> {
 }
 
 /// Fits the picture in a square without stretching it.
-unsafe fn square(wic: &IWICImagingFactory, file: &IWICBitmapDecoder, size: u32, spotify: bool) -> Result<Vec<u8>> {
+unsafe fn square(wic: &IWICImagingFactory, file: &IWICBitmapDecoder, size: u32, cut: Cut) -> Result<Vec<u8>> {
     unsafe {
         // An .ico holds several sizes.
         let mut best = (file.GetFrame(0)?, 0);
@@ -179,11 +199,19 @@ unsafe fn square(wic: &IWICImagingFactory, file: &IWICBitmapDecoder, size: u32, 
         let mut source: IWICBitmapSource = best.0.cast()?;
         let (mut w, mut h) = (0, 0);
         source.GetSize(&mut w, &mut h)?;
-        if spotify && (w, h) == (300, 300) {
+        let part = match cut {
+            Cut::Spotify if (w, h) == (300, 300) => Some(WICRect { X: 33, Y: 0, Width: 234, Height: 234 }),
+            Cut::Middle if w != h => {
+                let side = w.min(h) as i32;
+                Some(WICRect { X: (w as i32 - side) / 2, Y: (h as i32 - side) / 2, Width: side, Height: side })
+            }
+            _ => None,
+        };
+        if let Some(part) = part {
             let inside = wic.CreateBitmapClipper()?;
-            inside.Initialize(&source, &WICRect { X: 33, Y: 0, Width: 234, Height: 234 })?;
+            inside.Initialize(&source, &part)?;
             source = inside.cast()?;
-            (w, h) = (234, 234);
+            (w, h) = (part.Width as u32, part.Height as u32);
         }
         let k = size as f32 / w.max(h).max(1) as f32;
         let fit = |v: u32| ((v as f32 * k).round() as u32).clamp(1, size);
@@ -262,6 +290,8 @@ mod tests {
         let path = std::env::temp_dir().join(format!("onyx-{}.bmp", std::process::id()));
         std::fs::write(&path, bmp).unwrap();
         let out = picture(path.to_str().unwrap(), 8).unwrap();
+        let middle = photo(path.to_str().unwrap(), 8).unwrap();
+        assert!(middle.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 255, 255]), "no gaps");
         std::fs::remove_file(&path).unwrap();
         let pixel = |x: usize, y: usize| &out[(y * 8 + x) * 4..][..4];
         assert_eq!((pixel(0, 0), pixel(0, 4), pixel(7, 7)), (&[0u8; 4][..], &[0, 0, 255, 255][..], &[0u8; 4][..]));

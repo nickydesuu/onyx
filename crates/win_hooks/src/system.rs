@@ -1,30 +1,36 @@
 //! How busy the PC is.
 
+use std::time::Instant;
 use windows::{
     core::HSTRING,
     Win32::{
         Foundation::FILETIME,
+        NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_ROW2},
         Storage::FileSystem::GetDiskFreeSpaceExW,
         System::{
-            SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX},
+            SystemInformation::{GetTickCount64, GlobalMemoryStatusEx, MEMORYSTATUSEX},
             Threading::GetSystemTimes,
         },
     },
 };
 
-/// Each from 0 to 1.
+/// The first three, from 0 to 1.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Load {
     pub cpu: f32,
     pub memory: f32,
     /// Used part of the disk that Windows is on.
     pub disk: f32,
+    /// Bytes per second from and to the network.
+    pub down: f32,
+    pub up: f32,
 }
 
 /// The processor is measured between one reading and the next.
 #[derive(Default)]
 pub struct Meter {
     last: Option<(u64, u64)>,
+    traffic: Option<(Instant, u64, u64)>,
 }
 
 impl Meter {
@@ -35,7 +41,16 @@ impl Meter {
             _ => 0.0,
         };
         self.last = now.or(self.last);
-        Load { cpu, memory: memory().unwrap_or(0.0), disk: disk().unwrap_or(0.0) }
+        let bytes = traffic().map(|(down, up)| (Instant::now(), down, up));
+        let (down, up) = match (self.traffic, bytes) {
+            (Some(a), Some(b)) => {
+                let seconds = (b.0 - a.0).as_secs_f32().max(0.05);
+                (b.1.saturating_sub(a.1) as f32 / seconds, b.2.saturating_sub(a.2) as f32 / seconds)
+            }
+            _ => (0.0, 0.0),
+        };
+        self.traffic = bytes;
+        Load { cpu, memory: memory().unwrap_or(0.0), disk: disk().unwrap_or(0.0), down, up }
     }
 }
 
@@ -51,6 +66,26 @@ fn times() -> Option<(u64, u64)> {
 fn busy(a: (u64, u64), b: (u64, u64)) -> f32 {
     let (idle, total) = (b.0.saturating_sub(a.0), b.1.saturating_sub(a.1));
     if total == 0 { 0.0 } else { (1.0 - idle as f32 / total as f32).clamp(0.0, 1.0) }
+}
+
+/// Bytes received and sent by the real network cards since Windows started.
+fn traffic() -> Option<(u64, u64)> {
+    unsafe {
+        let mut table = std::ptr::null_mut();
+        GetIfTable2(&mut table).ok().ok()?;
+        let n = (*table).NumEntries as usize;
+        let rows = std::slice::from_raw_parts((&raw const (*table).Table) as *const MIB_IF_ROW2, n);
+        // The first bit marks hardware; the rest repeat what goes through it.
+        let real = rows.iter().filter(|r| r.InterfaceAndOperStatusFlags._bitfield & 1 != 0);
+        let sum = real.fold((0u64, 0u64), |t, r| (t.0.wrapping_add(r.InOctets), t.1.wrapping_add(r.OutOctets)));
+        FreeMibTable(table as *const _);
+        Some(sum)
+    }
+}
+
+/// Since Windows started.
+pub fn minutes_on() -> u64 {
+    unsafe { GetTickCount64() / 60_000 }
 }
 
 fn memory() -> Option<f32> {

@@ -126,6 +126,19 @@ impl Shared {
         }
     }
 
+    /// The user's photo for the launcher, once it is loaded.
+    pub fn photo(&self) -> Option<Bitmap> {
+        let path = &self.config.launcher.photo;
+        if path.is_empty() {
+            return None;
+        }
+        let key = format!("photo:{path}");
+        if self.wanted.borrow_mut().insert(key.clone()) {
+            self.loader.request(Request::Photo { key: key.clone(), path: path.clone() });
+        }
+        self.icons.get(&key).cloned().flatten()
+    }
+
     /// Asks for the picture of the song if it is another one.
     fn want_cover(&mut self) {
         let song = self.status.song().unwrap_or_default();
@@ -291,6 +304,10 @@ pub fn run() -> Result<()> {
         let _ = SetWinEventHook(
             EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, None, Some(on_cloak), 0, 0, WINEVENT_OUTOFCONTEXT,
         );
+        // The glass of the bars has to notice these at once.
+        for (first, last) in [(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND), (EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND)] {
+            let _ = SetWinEventHook(first, last, None, Some(on_cloak), 0, 0, WINEVENT_OUTOFCONTEXT);
+        }
         keyboard::start(control, MSG_LAUNCHER);
         mouse::start(control, MSG_MENU);
         SetTimer(Some(control), TIMER_GAMES, 4000, None);
@@ -456,13 +473,16 @@ impl App {
             report(b.update_status(&self.shared));
         }
         report(self.flyout.paint(&self.shared));
+        if self.launcher.open {
+            report(self.launcher.paint_board(&self.shared));
+        }
     }
 
     fn song_changed(&mut self) {
         for b in &mut self.bars {
             report(b.update_song(&self.shared));
         }
-        if self.flyout.open == Some(Card::Control) {
+        if matches!(self.flyout.open, Some(Card::Control | Card::Song)) {
             report(self.flyout.paint(&self.shared));
         }
         if self.launcher.open {
@@ -554,9 +574,12 @@ impl App {
         if let Some(b) = self.bars.iter().find(|b| b.hwnd == bar) {
             self.holder = bar;
             report(self.flyout.show(&self.shared, card, x, b.top(), b.monitor.rect, b.monitor.scale));
-            if matches!(card, Card::Network | Card::Bluetooth) {
-                unsafe { SetTimer(Some(self.flyout.hwnd), flyout::TIMER_REFRESH, 2500, None) };
-            }
+            let wait = match card {
+                Card::Network | Card::Bluetooth => 2500,
+                Card::Song => 1000,
+                _ => return,
+            };
+            unsafe { SetTimer(Some(self.flyout.hwnd), flyout::TIMER_REFRESH, wait, None) };
         }
     }
 
@@ -708,7 +731,10 @@ impl App {
                     self.open_card(Card::Network, x, bar);
                 }
                 Zone::Extra(e) => self.extra(e, x, bar),
-                Zone::Player(Part::Body) => self.open_player(),
+                Zone::Player(Part::Body) => {
+                    self.flyout.read_sound(&self.shared);
+                    self.open_card(Card::Song, x, bar);
+                }
                 Zone::Player(Part::Button(c)) => self.song_order(c),
                 Zone::Tray(_) => {}
             },
@@ -774,7 +800,7 @@ impl App {
         self.shared.status.configure(&self.shared.config, self.control, STATUS_MESSAGES);
         self.shared.want_cover();
         if looks_changed {
-            self.launcher.invalidate();
+            report(self.launcher.refresh(&self.shared));
         }
         if theme_changed && self.flyout.open.is_some() {
             report(self.flyout.redress(&self.shared));
@@ -840,6 +866,8 @@ impl App {
             Command::SignOut => win::shutdown(&["/l"]),
             Command::Song(c) => self.song_order(c),
             Command::Player => self.open_player(),
+            Command::Open(what) => launcher::open(what.target().into()),
+            Command::Theme(p) => self.change_config(|c| p.apply(&mut c.theme)),
         }
     }
 
@@ -967,7 +995,12 @@ impl App {
                             self.back_to_game();
                         }
                     }
-                    TIMER_WINDOWS => self.refresh(),
+                    TIMER_WINDOWS => {
+                        self.refresh();
+                        for b in &self.bars {
+                            report(b.stir(&self.shared));
+                        }
+                    }
                     TIMER_TRAY => {
                         self.shared.status.update_tray(&self.shared.gfx, &self.shared.config.tray);
                         self.status_changed();
@@ -1292,6 +1325,10 @@ impl App {
                     }
                 }
                 Some(Card::Volume) if f.mixer_open() => self.fill_mixer(),
+                Some(Card::Song) => {
+                    f.read_sound(s);
+                    report(f.paint(s));
+                }
                 _ => {
                     let _ = unsafe { KillTimer(Some(f.hwnd), wp.0) };
                 }
@@ -1486,7 +1523,10 @@ mod tests {
             }
             let mut l = Launcher::new(&s).unwrap();
             s.loader.request(Request::Apps);
-            use shell_core::config::{Home, Widget};
+            use shell_core::{
+                board::{self, Card, Widget},
+                config::Home,
+            };
             let wait = |s: &mut Shared, l: &mut Launcher, ms: u128| {
                 let start = std::time::Instant::now();
                 while start.elapsed().as_millis() < ms {
@@ -1507,7 +1547,7 @@ mod tests {
             let looks = [
                 ("used0", Home::Used, vec![], 900.0, "", 0.0),
                 ("used3", Home::Used, vec![Widget::Clock, Widget::Weather, Widget::Music], 900.0, "", 0.0),
-                ("list5", Home::List, all.clone(), 900.0, "", 300.0),
+                ("list5", Home::List, all.clone(), 1300.0, "", 300.0),
                 ("list0", Home::List, vec![], 900.0, "", 0.0),
                 ("all1", Home::All, vec![Widget::Clock], 900.0, "", 200.0),
                 ("pins2", Home::Pinned, vec![Widget::Calendar, Widget::System], 560.0, "", 0.0),
@@ -1516,9 +1556,22 @@ mod tests {
                 ("typed", Home::Search, all, 900.0, "c", 0.0),
             ];
             for (name, home, widgets, room, typed, scroll) in looks {
-                (s.config.launcher.home, s.config.launcher.widgets) = (home, widgets);
+                let mut cards: Vec<Card> = Vec::new();
+                widgets.into_iter().for_each(|k| board::add(&mut cards, k));
+                (s.config.launcher.home, s.config.launcher.cards) = (home, cards);
+                s.config.launcher.note = "Comprar pan\nLlamar al dentista el martes por la tarde".into();
+                s.config.launcher.countdown_name = "Verano".into();
+                s.config.launcher.countdown_date = "2027-06-21".into();
+                s.config.launcher.photo = std::env::var("ONYX_PHOTO").unwrap_or_default();
                 s.config.launcher.place = Some(place.clone());
                 l.pretend(&s, room, typed, scroll).unwrap();
+                // Changing the settings must not leave old cards behind.
+                let layers = l.layers();
+                for _ in 0..3 {
+                    l.refresh(&s).unwrap();
+                    l.pretend(&s, room, typed, scroll).unwrap();
+                    assert_eq!(l.layers(), layers, "{name}");
+                }
                 s.gfx.snapshot(640.0, 10.0, 1.0, |c| l.picture(&s, c)).unwrap();
                 wait(&mut s, &mut l, 900);
                 let h = l.pretend(&s, room, typed, scroll).unwrap();
@@ -1527,6 +1580,7 @@ mod tests {
             let mut card = Flyout::new(&s).unwrap();
             card.set_network(network::state());
             card.set_bluetooth(bluetooth::state());
+            save("song", s.gfx.snapshot(300.0, 512.0, 1.5, |c| card.song_picture(&s, c)).unwrap());
             save("panel", s.gfx.snapshot(340.0, 420.0, 1.5, |c| card.picture(&s, c)).unwrap());
         }
     }

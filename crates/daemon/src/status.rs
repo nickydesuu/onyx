@@ -1,6 +1,9 @@
 //! The area next to the clock: other programs' icons, network and volume.
 
-use shell_core::config::{Config, Extra, Source, StatusArea, Tray, Widget};
+use shell_core::{
+    board::Widget,
+    config::{Config, Extra, Source, StatusArea, Tray},
+};
 use shell_ui::{Align, Bitmap, Canvas, Font, Gfx, Rect};
 use std::collections::HashMap;
 use win_hooks::{
@@ -35,7 +38,7 @@ pub enum Zone {
 /// The song on the bar.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Part {
-    /// Opens the program that is playing.
+    /// Opens its card.
     Body,
     Button(media::Command),
 }
@@ -119,7 +122,7 @@ impl Status {
         if wanted != self.bluetooth.is_some() {
             self.bluetooth = wanted.then(|| bluetooth::Monitor::new(target, messages[0]));
         }
-        let music = c.player.enabled || (panel && c.panel.music) || c.launcher.widgets.contains(&Widget::Music);
+        let music = c.player.enabled || (panel && c.panel.music) || c.launcher.cards.iter().any(|c| c.kind == Widget::Music);
         let spotify = c.player.source == Source::Spotify;
         if !music {
             self.media = None;
@@ -131,6 +134,15 @@ impl Status {
             self.brightness = light.then(|| brightness::Control::new(target, messages[2]));
         }
         self.battery = battery();
+    }
+
+    /// Charge and whether it is plugged in.
+    pub fn battery(&self) -> Option<(u8, bool)> {
+        self.battery.map(|b| (b.percent, b.plugged))
+    }
+
+    pub fn battery_glyph(&self) -> char {
+        self.extra_glyph(Extra::Battery)
     }
 
     /// What is playing, if the user wants to see it.

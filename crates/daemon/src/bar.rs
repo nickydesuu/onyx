@@ -256,6 +256,14 @@ impl Bar {
         self.layout(s, false)
     }
 
+    /// The windows behind changed.
+    pub fn stir(&self, s: &Shared) -> Result<()> {
+        match &self.shape {
+            Some(shape) if self.shown => s.gfx.stir(shape),
+            _ => Ok(()),
+        }
+    }
+
     pub fn set_preview(&mut self, s: &Shared, on: bool) -> Result<()> {
         self.preview = on;
         if on && self.sensor.is_some() { self.reveal(s) } else { Ok(()) }

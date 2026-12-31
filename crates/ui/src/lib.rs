@@ -474,6 +474,59 @@ impl Canvas<'_> {
         Ok(())
     }
 
+    /// With round ends.
+    pub fn line(&self, a: (f32, f32), b: (f32, f32), width: f32, color: Rgba) -> Result<()> {
+        let point = |p: (f32, f32)| Vector2 { X: p.0, Y: p.1 };
+        unsafe { self.ctx.DrawLine(point(a), point(b), &self.brush(color)?, width, &self.round_ends()?) };
+        Ok(())
+    }
+
+    /// Part of a circle line inside `r`, clockwise from the top. `part` goes
+    /// from 0 to 1.
+    pub fn arc(&self, r: Rect, width: f32, part: f32, color: Rgba) -> Result<()> {
+        let part = part.clamp(0.0, 1.0);
+        if part > 0.995 {
+            return self.ring(r, width, color);
+        }
+        let radius = (r.w - width) / 2.0;
+        let (x, y, a) = (r.x + r.w / 2.0, r.y + r.h / 2.0, part * std::f32::consts::TAU);
+        unsafe {
+            let path = self.ctx.GetFactory()?.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(Vector2 { X: x, Y: y - radius }, D2D1_FIGURE_BEGIN_HOLLOW);
+            sink.AddArc(&D2D1_ARC_SEGMENT {
+                point: Vector2 { X: x + a.sin() * radius, Y: y - a.cos() * radius },
+                size: D2D_SIZE_F { width: radius, height: radius },
+                rotationAngle: 0.0,
+                sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                arcSize: if part > 0.5 { D2D1_ARC_SIZE_LARGE } else { D2D1_ARC_SIZE_SMALL },
+            });
+            sink.EndFigure(D2D1_FIGURE_END_OPEN);
+            sink.Close()?;
+            self.ctx.DrawGeometry(&path, &self.brush(color)?, width, &self.round_ends()?);
+        }
+        Ok(())
+    }
+
+    fn round_ends(&self) -> Result<ID2D1StrokeStyle> {
+        let how = D2D1_STROKE_STYLE_PROPERTIES {
+            startCap: D2D1_CAP_STYLE_ROUND,
+            endCap: D2D1_CAP_STYLE_ROUND,
+            ..Default::default()
+        };
+        unsafe { self.ctx.GetFactory()?.CreateStrokeStyle(&how, None) }
+    }
+
+    /// Text in several lines, from the top.
+    pub fn paragraph(&self, text: &str, r: Rect, font: Font, color: Rgba) -> Result<()> {
+        let format = self.gfx.format(font)?;
+        unsafe {
+            format.SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP)?;
+            format.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR)?;
+        }
+        self.draw_text(text, format, r, color)
+    }
+
     pub fn image(&self, bmp: &Bitmap, r: Rect) {
         unsafe {
             self.ctx.DrawBitmap(bmp, Some(&r.d2d()), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None)

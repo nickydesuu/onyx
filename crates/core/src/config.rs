@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
 use std::{fs, path::Path};
 
-use crate::{files::write_atomic, lang::Language};
+use crate::{
+    board::{self, Card, Widget},
+    files::write_atomic,
+    lang::Language,
+};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -324,22 +328,6 @@ pub enum Home {
     Search,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Widget {
-    Clock,
-    Weather,
-    Calendar,
-    Music,
-    /// Processor, memory and disk.
-    System,
-}
-
-impl Widget {
-    /// In the order they take.
-    pub const ALL: [Self; 5] = [Self::Clock, Self::Weather, Self::Calendar, Self::Music, Self::System];
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Place {
     pub name: String,
@@ -361,13 +349,22 @@ pub struct Launcher {
     pub size: Option<f32>,
     /// What shows up before typing.
     pub home: Home,
-    /// Cards at the top.
-    pub widgets: Vec<Widget>,
+    /// Only version 0.6.3 wrote this one.
+    #[serde(skip_serializing)]
+    widgets: Vec<Widget>,
     /// Temperatures in Fahrenheit.
     pub fahrenheit: bool,
+    pub note: String,
+    pub countdown_name: String,
+    /// As "2027-12-31".
+    pub countdown_date: String,
+    pub photo: String,
     /// City of the weather.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub place: Option<Place>,
+    /// The ones at the top, each with its place.
+    #[serde(rename = "card", skip_serializing_if = "Vec::is_empty")]
+    pub cards: Vec<Card>,
 }
 
 impl Launcher {
@@ -388,7 +385,12 @@ impl Default for Launcher {
             home: Home::default(),
             widgets: Vec::new(),
             fahrenheit: false,
+            note: String::new(),
+            countdown_name: String::new(),
+            countdown_date: String::new(),
+            photo: String::new(),
             place: None,
+            cards: Vec::new(),
         }
     }
 }
@@ -567,7 +569,7 @@ impl Config {
         }
         if let Some(launcher) = doc.get_mut("launcher").and_then(|l| l.as_table_like_mut()) {
             let l = &self.launcher;
-            for (key, gone) in [("image", l.image.is_empty()), ("size", l.size.is_none()), ("place", l.place.is_none())] {
+            for (key, gone) in [("image", l.image.is_empty()), ("size", l.size.is_none()), ("place", l.place.is_none()), ("card", l.cards.is_empty()), ("widgets", true)] {
                 if gone {
                     launcher.remove(key);
                 }
@@ -634,6 +636,12 @@ impl Config {
         self.theme.radius = self.theme.radius.clamp(0.0, 60.0);
         self.theme.border = self.theme.border.clamp(0.0, 1.0);
         self.launcher.size = self.launcher.size.map(|s| s.clamp(0.5, 1.4));
+        for kind in std::mem::take(&mut self.launcher.widgets) {
+            if !self.launcher.cards.iter().any(|c| c.kind == kind) {
+                board::add(&mut self.launcher.cards, kind);
+            }
+        }
+        board::settle(&mut self.launcher.cards, None);
         self.player.width = self.player.width.clamp(160.0, 420.0);
         self.clock.size = self.clock.size.clamp(9.0, 26.0);
     }
@@ -843,18 +851,35 @@ mod tests {
     }
 
     #[test]
-    fn launcher_home_and_widgets() {
+    fn launcher_home_and_cards() {
         let mut c = Config::parse("[launcher]\nwin_key = true\n[clock]\nseconds = true\n").unwrap();
-        assert_eq!((c.launcher.home, c.launcher.widgets.len()), (Home::Used, 0));
+        assert_eq!((c.launcher.home, c.launcher.cards.len()), (Home::Used, 0));
         c.launcher.home = Home::List;
-        c.launcher.widgets = Widget::ALL.to_vec();
         c.launcher.place = Some(Place { name: "Madrid".into(), latitude: 40.417, longitude: -3.703 });
+        Widget::ALL.into_iter().for_each(|k| board::add(&mut c.launcher.cards, k));
+        board::settle(&mut c.launcher.cards, None);
         let text = c.write_into("[launcher]\nwin_key = true # mine\n[clock]\nseconds = true\n").unwrap();
         assert!(text.contains("# mine"));
         assert_eq!(Config::parse(&text).unwrap(), c, "{text}");
         assert_eq!(c.write_into(&text).unwrap(), text);
+        c.launcher.cards.swap(0, 3);
+        board::settle(&mut c.launcher.cards, Some(0));
+        let text = c.write_into(&text).unwrap();
+        assert_eq!(Config::parse(&text).unwrap(), c, "{text}");
         c.launcher.place = None;
+        c.launcher.cards.clear();
         assert_eq!(Config::parse(&c.write_into(&text).unwrap()).unwrap(), c);
+    }
+
+    #[test]
+    fn cards_of_version_0_6_3_are_kept() {
+        let old = "[launcher]\nwidgets = [\"clock\", \"music\", \"clock\"]\n";
+        let c = Config::parse(old).unwrap();
+        let kinds: Vec<Widget> = c.launcher.cards.iter().map(|c| c.kind).collect();
+        assert_eq!(kinds, [Widget::Clock, Widget::Music]);
+        let text = c.write_into(old).unwrap();
+        assert!(!text.contains("widgets"), "{text}");
+        assert_eq!(Config::parse(&text).unwrap(), c);
     }
 
     #[test]
