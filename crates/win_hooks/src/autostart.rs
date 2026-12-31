@@ -1,5 +1,7 @@
-//! Opening with Windows, through the same list that Task Manager shows.
+//! Opening with Windows, through the same list that Task Manager shows. That
+//! list is what decides; the task of `logon_task` only makes it quicker.
 
+use crate::logon_task;
 use std::path::Path;
 use windows::{
     core::{w, PCWSTR},
@@ -18,11 +20,29 @@ pub fn is_on() -> bool {
 pub fn turn_on(bar: &Path) -> bool {
     let command: Vec<u16> = command(bar).encode_utf16().chain([0]).collect();
     let bytes = unsafe { std::slice::from_raw_parts(command.as_ptr() as *const u8, command.len() * 2) };
-    edit(|key| unsafe { RegSetValueExW(key, NAME, None, REG_SZ, Some(bytes)) == ERROR_SUCCESS })
+    let done = edit(|key| unsafe { RegSetValueExW(key, NAME, None, REG_SZ, Some(bytes)) == ERROR_SUCCESS });
+    if done {
+        logon_task::put(bar);
+    }
+    done
 }
 
 pub fn turn_off() -> bool {
+    logon_task::remove();
     edit(|key| unsafe { RegDeleteValueW(key, NAME) == ERROR_SUCCESS })
+}
+
+/// Whether it is on, also counting Task Manager, which turns programs off
+/// without taking them out of the list.
+pub fn is_wanted() -> bool {
+    const APPROVED: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run");
+    let mut state = [0u8; 64];
+    let mut size = state.len() as u32;
+    let out = Some(state.as_mut_ptr() as *mut _);
+    let r = unsafe { RegGetValueW(HKEY_CURRENT_USER, APPROVED, NAME, RRF_RT_REG_BINARY, None, out, Some(&mut size)) };
+    // An odd first byte means off. Without a value, nobody ever touched it.
+    let off = r == ERROR_SUCCESS && size > 0 && state[0] & 1 == 1;
+    is_on() && !off
 }
 
 /// For either program, before it reads the settings: that creates the file,
@@ -44,6 +64,10 @@ fn keep_up(bar: &Path) {
     let moved = read(NAME).is_some_and(|c| c != command(bar));
     if moved && crate::start_menu::is_there() {
         crate::start_menu::add(bar);
+    }
+    if is_on() && !moved {
+        // Versions before 0.7.2 did not have it.
+        logon_task::put_later(bar);
     }
     if (old || moved) && turn_on(bar) && old {
         edit(|key| unsafe { RegDeleteValueW(key, OLD_NAME) == ERROR_SUCCESS });

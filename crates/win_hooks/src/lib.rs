@@ -12,6 +12,7 @@ pub mod desktop;
 pub mod games;
 pub mod http;
 pub mod keyboard;
+pub mod logon_task;
 pub mod media;
 pub mod monitors;
 pub mod mouse;

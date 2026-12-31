@@ -13,7 +13,7 @@ mod studio;
 mod widgets;
 mod win;
 
-use win_hooks::{autostart, signal::Presence, start_menu, taskbar};
+use win_hooks::{autostart, logon_task, signal::Presence, start_menu, taskbar};
 use windows::Win32::UI::HiDpi::{SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
 
 fn main() {
@@ -29,7 +29,24 @@ fn main() {
         // Works with or without a running daemon, even a frozen one.
         ["--restore"] | ["--quit"] => guard::stop_everything(),
         [] => run(),
+        [logon_task::ARGUMENT] if autostart::is_wanted() => {
+            wait_for_taskbar();
+            run();
+        }
+        // Turned off in Task Manager.
+        [logon_task::ARGUMENT] => {}
         _ => std::process::exit(2),
+    }
+}
+
+/// Signing in, this can be running before Explorer has its taskbar ready, and
+/// what it says about it before then is not to be trusted.
+fn wait_for_taskbar() {
+    for _ in 0..600 {
+        if taskbar::any_visible() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(40));
     }
 }
 

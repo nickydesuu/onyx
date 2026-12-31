@@ -2,6 +2,10 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.7.2
+
+- Onyx opens as soon as you sign in, instead of waiting for its turn behind the other programs that start with Windows.
+
 ## 0.7.1
 
 - Resting the mouse on an app of the bar shows its windows in small: click one to go to it, or close it. If the app is playing music, its buttons are there too. It can be turned off under Behavior.
