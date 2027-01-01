@@ -17,10 +17,6 @@ use windows::{
     },
 };
 
-/// Enough for the biggest bar on a display at 150 %.
-const PICTURE_PX: u32 = 128;
-
-const LOGO_PX: u32 = 192;
 const COVER_PX: u32 = 320;
 const PHOTO_PX: u32 = 900;
 const LOGO: &[u8] = include_bytes!("mark.png");
@@ -40,12 +36,12 @@ pub struct App {
 pub enum Request {
     /// Tries each shell path in order; answers under `key`.
     Icon { key: String, sources: Vec<String> },
-    /// A picture file; also answers with an icon.
-    Picture { key: String, path: String },
+    /// A picture file, for a place of size pixels; also answers with an icon.
+    Picture { key: String, path: String, size: u32 },
     /// The middle of a picture file, as a square without gaps.
     Photo { key: String, path: String },
-    /// The logo in one color.
-    Logo { key: String, ink: (f32, f32, f32) },
+    /// The logo in one color, for a place of `size` pixels.
+    Logo { key: String, ink: (f32, f32, f32), size: u32 },
     /// The picture of a song, as the file itself. Spotify adds a frame with its
     /// name around it, which is cut off.
     Cover { key: String, file: Arc<Vec<u8>>, spotify: bool },
@@ -78,14 +74,14 @@ impl Loader {
                         size,
                         pixels: sources.iter().find_map(|s| icon(s, size).ok()).unwrap_or_default(),
                     },
-                    Request::Picture { key, path } => {
-                        Reply::Icon { key, size: PICTURE_PX, pixels: picture(&path, PICTURE_PX).unwrap_or_default() }
+                    Request::Picture { key, path, size } => {
+                        Reply::Icon { key, size, pixels: picture(&path, size).unwrap_or_default() }
                     }
                     Request::Photo { key, path } => {
                         Reply::Icon { key, size: PHOTO_PX, pixels: photo(&path, PHOTO_PX).unwrap_or_default() }
                     }
-                    Request::Logo { key, ink } => {
-                        Reply::Icon { key, size: LOGO_PX, pixels: logo(ink).unwrap_or_default() }
+                    Request::Logo { key, ink, size } => {
+                        Reply::Icon { key, size, pixels: logo(ink, size).unwrap_or_default() }
                     }
                     Request::Cover { key, file, spotify } => {
                         let pixels = from_memory(&file, COVER_PX, spotify).unwrap_or_default();
@@ -139,7 +135,20 @@ fn icon(source: &str, size: u32) -> Result<Vec<u8>> {
             // Very old icons carry no alpha channel.
             pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
         }
+        blend_edges(&mut pixels);
         Ok(pixels)
+    }
+}
+
+/// Most icons of Windows come with their color apart from their alpha, which
+/// would leave the edges jagged. A color above its alpha gives them away.
+fn blend_edges(pixels: &mut [u8]) {
+    let pixels = pixels.as_chunks_mut::<4>().0;
+    if pixels.iter().any(|p| p[0].max(p[1]).max(p[2]) > p[3]) {
+        for p in pixels {
+            let a = p[3] as u32;
+            p[..3].iter_mut().for_each(|c| *c = ((*c as u32 * a + 127) / 255) as u8);
+        }
     }
 }
 
@@ -174,10 +183,13 @@ fn from_memory(file: &[u8], size: u32, spotify: bool) -> Result<Vec<u8>> {
     }
 }
 
-fn logo(ink: (f32, f32, f32)) -> Result<Vec<u8>> {
-    let mut pixels = from_memory(LOGO, LOGO_PX, false)?;
+fn logo(ink: (f32, f32, f32), size: u32) -> Result<Vec<u8>> {
+    let mut pixels = from_memory(LOGO, size, false)?;
+    // Its thin lines would look faint when they are light and small.
+    let lift = if crate::is_bright((ink.0, ink.1, ink.2, 1.0)) && size < 64 { 0.8 } else { 1.0 };
     for p in pixels.as_chunks_mut::<4>().0 {
-        let a = p[3] as f32;
+        let a = ((p[3] as f32 / 255.0).powf(lift) * 255.0).round();
+        p[3] = a as u8;
         (p[0], p[1], p[2]) = ((a * ink.2).round() as u8, (a * ink.1).round() as u8, (a * ink.0).round() as u8);
     }
     Ok(pixels)
@@ -273,11 +285,21 @@ mod tests {
     #[test]
     fn the_logo_takes_the_color_of_the_text() {
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let red = logo((1.0, 0.0, 0.0)).unwrap();
+        let red = logo((1.0, 0.0, 0.0), 192).unwrap();
         let area: usize = red.as_chunks::<4>().0.iter().map(|p| p[3] as usize).sum::<usize>() / 255;
         assert!(area > 1000, "only {area} pixels");
         assert!(red.as_chunks::<4>().0.iter().all(|p| p[0] == 0 && p[1] == 0 && p[2] == p[3]));
         assert_eq!(red[3], 0, "no background");
+    }
+
+    #[test]
+    fn edges_are_blended_only_once() {
+        let mut apart = [200, 100, 0, 128, 255, 255, 255, 255, 90, 90, 90, 0];
+        blend_edges(&mut apart);
+        assert_eq!(apart, [100, 50, 0, 128, 255, 255, 255, 255, 0, 0, 0, 0]);
+        let done = apart;
+        blend_edges(&mut apart);
+        assert_eq!(apart, done);
     }
 
     #[test]

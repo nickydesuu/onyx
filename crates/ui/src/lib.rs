@@ -183,7 +183,9 @@ impl Gfx {
 
     /// `w` and `h` are in 96-dpi units; `scale` converts them to pixels.
     pub fn layer(&self, w: f32, h: f32, scale: f32) -> Result<Layer> {
-        let (w, h) = ((w * scale).ceil().max(1.0), (h * scale).ceil().max(1.0));
+        // A hair less, so that rounding errors do not add a pixel.
+        let up = |v: f32| (v * scale - 0.01).ceil().max(1.0);
+        let (w, h) = (up(w), up(h));
         let surface = self.device.CreateDrawingSurface(
             Size { Width: w, Height: h },
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
@@ -306,6 +308,7 @@ impl Gfx {
         if self.time_scale == 0.0 {
             return place(v, x, y);
         }
+        let (x, y) = (x.round(), y.round());
         let v = &v.cast()?;
         self.spring(v, h!("Offset.X"), x, 0.86, 48)?;
         self.spring(v, h!("Offset.Y"), y, 0.86, 48)
@@ -363,12 +366,13 @@ pub fn is_bright((r, g, b, _): Rgba) -> bool {
     0.299 * r + 0.587 * g + 0.114 * b > 0.72
 }
 
-/// Moves without animating, cancelling any animation in progress.
+/// Moves without animating, cancelling any animation in progress. It always
+/// ends on a whole pixel: in between, Windows blurs what is drawn on it.
 pub fn place(v: &impl Interface, x: f32, y: f32) -> Result<()> {
     let v: Visual = v.cast()?;
     v.StopAnimation(h!("Offset.X"))?;
     v.StopAnimation(h!("Offset.Y"))?;
-    v.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 })
+    v.SetOffset(Vector3 { X: x.round(), Y: y.round(), Z: 0.0 })
 }
 
 pub fn set_scale(v: &impl Interface, s: f32) -> Result<()> {
@@ -527,8 +531,15 @@ impl Canvas<'_> {
         self.draw_text(text, format, r, color)
     }
 
+    /// On whole pixels, so that it stays sharp.
     pub fn image(&self, bmp: &Bitmap, r: Rect) {
         unsafe {
+            let mut t = Matrix3x2::default();
+            self.ctx.GetTransform(&mut t);
+            let x = |v: f32| ((v * t.M11 + t.M31).round() - t.M31) / t.M11;
+            let y = |v: f32| ((v * t.M22 + t.M32).round() - t.M32) / t.M22;
+            let (left, top) = (x(r.x), y(r.y));
+            let r = Rect::new(left, top, x(r.x + r.w) - left, y(r.y + r.h) - top);
             self.ctx.DrawBitmap(bmp, Some(&r.d2d()), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None)
         };
     }

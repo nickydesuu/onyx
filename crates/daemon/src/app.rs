@@ -102,19 +102,19 @@ impl Shared {
         self.gfx.paper = theme.background_rgb();
     }
 
-    /// Picture for the button that opens the launcher: `None` if it is drawn,
+    /// Picture of `size` pixels for the button that opens the launcher: `None` if it is drawn,
     /// `Some(None)` while it loads.
-    pub fn start_picture(&self) -> Option<Option<Bitmap>> {
+    pub fn start_picture(&self, size: u32) -> Option<Option<Bitmap>> {
         let launcher = &self.config.launcher;
         let ink = self.config.theme.text_rgb();
         let (key, request) = match launcher.icon {
             StartIcon::Onyx => {
-                let key = format!("start:logo:{ink:?}");
-                (key.clone(), Request::Logo { key, ink })
+                let key = format!("start:logo:{size}:{ink:?}");
+                (key.clone(), Request::Logo { key, ink, size })
             }
             StartIcon::Image if !launcher.image.is_empty() => {
-                let key = format!("start:{}", launcher.image);
-                (key.clone(), Request::Picture { key, path: launcher.image.clone() })
+                let key = format!("start:{size}:{}", launcher.image);
+                (key.clone(), Request::Picture { key, path: launcher.image.clone(), size })
             }
             _ => return None,
         };
@@ -1572,6 +1572,16 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 mod tests {
     use super::*;
 
+    const START_ICONS: [StartIcon; 7] = [
+        StartIcon::Onyx,
+        StartIcon::Dots,
+        StartIcon::Windows,
+        StartIcon::Grid,
+        StartIcon::Ring,
+        StartIcon::Home,
+        StartIcon::Search,
+    ];
+
     /// Draws the bar in each style and the control panel to raw files in the
     /// folder `ONYX_SHOTS`, with the settings in `ONYX_LOOKS`. Nothing shows up
     /// on any display.
@@ -1604,7 +1614,7 @@ mod tests {
             for p in &s.config.pin {
                 s.want_icon(&p.key, vec![p.target.clone(), p.key.clone()]);
             }
-            let _ = s.start_picture();
+            [42, 48].into_iter().for_each(|size| drop(s.start_picture(size)));
             let start = std::time::Instant::now();
             while start.elapsed().as_millis() < 2500 {
                 s.want_cover();
@@ -1629,6 +1639,22 @@ mod tests {
                     bar.update(&s, &[], HWND::default()).unwrap();
                     let (w, h) = bar.size();
                     save(&format!("{name}{}", player as u8), s.gfx.snapshot(w, h, 1.5, |c| bar.picture(&s, c)).unwrap());
+                }
+            }
+            s.config.player.enabled = false;
+            for (i, icon) in START_ICONS.into_iter().enumerate() {
+                s.config.launcher.icon = icon;
+                for (name, scale, style, h, n) in [("main", 1.0, Style::Dock, 56.0, 32.0), ("side", 1.0, Style::Edge, 44.0, 26.0), ("big", 1.5, Style::Dock, 56.0, 32.0)] {
+                    let m = monitors::Monitor { handle: Default::default(), device_path: String::new(), rect, primary: false, scale };
+                    let rule = BarRule { style, height: h, icon_size: n, auto_hide: true, ..Default::default() };
+                    let mut bar = Bar::new(&s, m, rule, MSG_APPBAR).unwrap();
+                    bar.update(&s, &[], HWND::default()).unwrap();
+                    let (w, h) = bar.size();
+                    let _ = s.gfx.snapshot(w, h, scale, |c| bar.picture(&s, c)).unwrap();
+                    while let Ok(Reply::Icon { key, size, pixels }) = s.loader.rx.recv_timeout(std::time::Duration::from_millis(250)) {
+                        s.icons.insert(key, s.gfx.bitmap(&pixels, size, size).ok());
+                    }
+                    save(&format!("start-{name}-{i}"), s.gfx.snapshot(w, h, scale, |c| bar.picture(&s, c)).unwrap());
                 }
             }
             let mut l = Launcher::new(&s).unwrap();

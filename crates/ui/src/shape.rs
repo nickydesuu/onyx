@@ -112,7 +112,7 @@ impl Gfx {
             return crate::place(v, x, y);
         }
         let a = self.compositor.CreateVector3KeyFrameAnimation()?;
-        a.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: x, Y: y, Z: 0.0 }, &self.ease()?)?;
+        a.InsertKeyFrameWithEasingFunction(1.0, Vector3 { X: x.round(), Y: y.round(), Z: 0.0 }, &self.ease()?)?;
         a.SetDuration(self.millis(MORPH_MS))?;
         v.cast::<Visual>()?.StartAnimation(h!("Offset"), &a)
     }

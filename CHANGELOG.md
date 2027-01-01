@@ -5,6 +5,7 @@ Each section becomes the notes of its release, shown in Onyx Studio before updat
 ## 0.7.2
 
 - Onyx opens as soon as you sign in, instead of waiting for its turn behind the other programs that start with Windows.
+- The start button and the icons of the bar look sharper: they were drawn between two pixels, which blurred them, and the icons of some apps had jagged edges.
 
 ## 0.7.1
 

@@ -365,17 +365,24 @@ impl Bar {
 
     /// Extra space on each side of the start button, inside its own cell.
     fn start_room(&self) -> f32 {
-        (self.rule.icon_size * 0.2).min(self.rule.spacing / 2.0 + 1.0)
+        let k = self.monitor.scale;
+        ((self.rule.icon_size * 0.2).min(self.rule.spacing / 2.0 + 1.0) * k).floor() / k
+    }
+
+    /// Margin and side of the start button inside its layer, in whole pixels.
+    fn start_form(&self, s: &Shared) -> (f32, f32) {
+        let k = self.monitor.scale;
+        let n = self.rule.icon_size;
+        let whole = ((n + self.start_room() * 2.0) * k).round();
+        let side = (n * s.config.launcher.button_size() * k).min(whole);
+        let edge = ((whole - side) / 2.0).round();
+        (edge / k, (whole - edge * 2.0) / k)
     }
 
     fn draw_launcher_button(&mut self, s: &Shared) -> Result<()> {
-        let n = self.rule.icon_size;
-        let picture = s.start_picture();
-        let room = self.start_room();
-        let whole = n + room * 2.0;
-        let size = s.config.launcher.button_size();
-        let side = (n * size).min(whole);
-        let edge = (whole - side) / 2.0;
+        let k = self.monitor.scale;
+        let (edge, side) = self.start_form(s);
+        let picture = s.start_picture((side * k).round() as u32);
         let r = Rect::new(edge, edge, side, side);
         s.gfx.draw(&self.items[0].icon, |c| match &picture {
             Some(Some(bmp)) => {
@@ -384,7 +391,7 @@ impl Bar {
             }
             // Still loading.
             Some(None) => Ok(()),
-            None => c.shifted(edge, edge, |c| paint_start(c, s.config.launcher.icon, side, s.accent())),
+            None => c.shifted(edge, edge, |c| paint_start(c, s.config.launcher.icon, side, k, s.accent())),
         })?;
         self.items[0].drawn = !matches!(picture, Some(None));
         Ok(())
@@ -783,14 +790,17 @@ impl Bar {
         c.stroke(r, f.radius, (1.0, 1.0, 1.0, theme.border))?;
         for (i, item) in self.items.iter().enumerate() {
             let (x, y) = self.icon_pos(i);
+            let k = self.monitor.scale;
             let n = self.rule.icon_size;
-            let side = if i == 0 { n * s.config.launcher.button_size() } else { n };
-            let whole = if i == 0 { n + self.start_room() * 2.0 } else { n };
-            let edge = (whole - side) / 2.0;
-            let at = Rect::new(f.apps_x - f.x + x + edge, y + edge, side, side);
-            let start = s.start_picture().flatten();
+            let (edge, side) = if i == 0 { self.start_form(s) } else { (0.0, n) };
+            let snap = |v: f32| (v * k).round() / k;
+            let at = Rect::new(snap(f.apps_x - f.x) + snap(x) + edge, snap(y) + edge, side, side);
+            let start = s.start_picture((side * k).round() as u32).flatten();
             match if i == 0 { start.as_ref() } else { s.icons.get(&item.key).and_then(|i| i.as_ref()) } {
                 Some(bmp) => c.image(bmp, at),
+                None if i == 0 => {
+                    c.shifted(at.x, at.y, |c| paint_start(c, s.config.launcher.icon, side, k, s.accent()))?
+                }
                 None => c.fill(at, 8.0, (1.0, 1.0, 1.0, 0.2))?,
             }
         }
@@ -1279,32 +1289,61 @@ pub fn song_button(
     status::glyph(c, symbol, around, 13.0 * k, ink)
 }
 
-/// Button that opens the launcher, in a square of side `n`.
-fn paint_start(c: &Canvas, icon: StartIcon, n: f32, accent: shell_ui::Rgba) -> Result<()> {
-    const INK: shell_ui::Rgba = (1.0, 1.0, 1.0, 0.92);
+/// Button that opens the launcher, in a square of side `n`. Every edge falls on
+/// a whole pixel of a display with that `scale`; otherwise it looks blurred.
+fn paint_start(c: &Canvas, icon: StartIcon, n: f32, scale: f32, accent: shell_ui::Rgba) -> Result<()> {
+    const INK: shell_ui::Rgba = (1.0, 1.0, 1.0, 0.99);
+    let whole = (n * scale).round();
     let tiles = |per_side: usize, tile: f32, gap: f32, round: f32, last: shell_ui::Rgba| {
-        let start = (n - tile * per_side as f32 - gap * (per_side - 1) as f32) / 2.0;
+        let (start, tile, gap) = tile_form(whole, per_side, tile, gap);
         for i in 0..per_side * per_side {
-            let at = |p: usize| start + p as f32 * (tile + gap);
+            let at = |p: usize| (start + p as f32 * (tile + gap)) / scale;
             let color = if i + 1 == per_side * per_side { last } else { INK };
-            c.fill(Rect::new(at(i % per_side), at(i / per_side), tile, tile), tile * round, color)?;
+            let side = tile / scale;
+            c.fill(Rect::new(at(i % per_side), at(i / per_side), side, side), side * round, color)?;
         }
         Ok(())
     };
-    let symbol = |g: char| status::glyph(c, g, Rect::new(0.0, 0.0, n, n), n * 0.66, INK);
+    // In the middle, with about that part of the whole.
+    let middle = |part: f32| {
+        let edge = (whole * (1.0 - part) / 2.0).round();
+        let side = (whole - edge * 2.0) / scale;
+        Rect::new(edge / scale, edge / scale, side, side)
+    };
+    // Its thin lines look faint when they are small: the second time fills them.
+    let symbol = |g: char| {
+        for _ in 0..if whole < 40.0 { 2 } else { 1 } {
+            status::glyph(c, g, Rect::new(0.0, 0.0, n, n), middle(0.72).w, INK)?;
+        }
+        Ok(())
+    };
     match icon {
-        StartIcon::Windows => tiles(2, n * 0.35, n * 0.05, 0.08, INK),
-        StartIcon::Grid => tiles(3, n * 0.18, n * 0.1, 0.5, accent),
+        StartIcon::Windows => tiles(2, 0.35, 0.05, 0.08, INK),
+        StartIcon::Grid => tiles(3, 0.18, 0.1, 0.5, accent),
         StartIcon::Ring => {
-            c.ring(Rect::new(n * 0.14, n * 0.14, n * 0.72, n * 0.72), n * 0.11, INK)?;
-            c.fill(Rect::new(n * 0.39, n * 0.39, n * 0.22, n * 0.22), n * 0.11, accent)
+            c.ring(middle(0.72), (whole * 0.11).round().max(1.0) / scale, INK)?;
+            let dot = middle(0.22);
+            c.fill(dot, dot.w / 2.0, accent)
         }
         StartIcon::Home => symbol('\u{E80F}'),
         StartIcon::Search => symbol('\u{E721}'),
         // Without its picture, the usual one.
-        StartIcon::Dots | StartIcon::Onyx | StartIcon::Image => tiles(2, n * 0.27, n * 0.13, 0.34, accent),
+        StartIcon::Dots | StartIcon::Onyx | StartIcon::Image => tiles(2, 0.27, 0.13, 0.34, accent),
     }
 }
+
+/// Where the first tile starts, side of each one and gap between them, in
+/// pixels of a square of side `whole`. `tile` and `gap` are parts of it.
+fn tile_form(whole: f32, per_side: usize, tile: f32, gap: f32) -> (f32, f32, f32) {
+    let n = per_side as f32;
+    let (mut tile, mut gap) = ((whole * tile).round().max(1.0), (whole * gap).round().max(1.0));
+    // An odd pixel left over would leave it off center.
+    if (whole - tile * n - gap * (n - 1.0)) % 2.0 != 0.0 {
+        if per_side % 2 == 0 { gap += 1.0 } else { tile += 1.0 }
+    }
+    ((whole - tile * n - gap * (n - 1.0)) / 2.0, tile, gap)
+}
+
 impl Drop for Bar {
     fn drop(&mut self) {
         // Give the screen space back while the window still exists.
@@ -1321,7 +1360,19 @@ impl Drop for Bar {
 
 #[cfg(test)]
 mod tests {
-    use super::slot;
+    use super::{slot, tile_form};
+
+    #[test]
+    fn the_start_button_falls_on_whole_pixels() {
+        for whole in 12..=120 {
+            for (per_side, tile, gap) in [(2, 0.35, 0.05), (3, 0.18, 0.1), (2, 0.27, 0.13)] {
+                let (start, tile, gap) = tile_form(whole as f32, per_side, tile, gap);
+                let used = tile * per_side as f32 + gap * (per_side - 1) as f32;
+                assert!([start, tile, gap].iter().all(|v| v.fract() == 0.0 && *v >= 0.0), "{whole}: {start} {tile} {gap}");
+                assert_eq!(start * 2.0 + used, whole as f32, "centered");
+            }
+        }
+    }
 
     #[test]
     fn neighbours_make_room_for_the_dragged_app() {
