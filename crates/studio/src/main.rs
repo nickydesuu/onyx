@@ -993,6 +993,28 @@ mod tests {
         }
         assert_eq!(grabbed.map(|c| c.x), Some(start.x + 2), "from {start:?}");
         assert_eq!(saves.get(), 1);
+        // The language, from the side menu.
+        cfg.on_color_of(|t| parse_hex(&t).unwrap_or_default());
+        cfg.on_edited({
+            let (window, state) = (window.as_weak(), state.clone());
+            move || {
+                let window = window.upgrade().unwrap();
+                read(&window, &mut state.borrow_mut());
+                speak(&window, state.borrow().config.language);
+            }
+        });
+        for (x, language, spanish) in [(60.0, Language::Es, true), (150.0, Language::En, false)] {
+            for y in (1300..1358).step_by(6) {
+                let position = at(x, y as f32);
+                window.window().dispatch_event(WindowEvent::PointerMoved { position });
+                window.window().dispatch_event(WindowEvent::PointerPressed { position, button: Left });
+                window.window().dispatch_event(WindowEvent::PointerReleased { position, button: Left });
+                if state.borrow().config.language == language {
+                    break;
+                }
+            }
+            assert_eq!((state.borrow().config.language, lang::spanish(), cfg.get_es()), (language, spanish, spanish));
+        }
         for (page, style) in [(0, 0), (1, 1), (2, 0), (2, 1), (2, 2), (7, 1), (8, 1), (9, 0), (9, 1), (10, 0), (3, 0)] {
             window.set_page(page);
             cfg.set_bar_style(style);
@@ -1011,6 +1033,16 @@ mod tests {
             let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.blue, p.green, p.red, 255]).collect();
             std::fs::write(dir.join(format!("studio{page}{style}_{}x{}.raw", SIZE.0, SIZE.1)), bytes).unwrap();
         }
+        // The smallest window.
+        screen.set_size(slint::PhysicalSize::new(860, 610));
+        let mut pixels = vec![PremultipliedRgbaColor::default(); 860 * 610];
+        slint::platform::update_timers_and_animations();
+        screen.request_redraw();
+        screen.draw_if_needed(|r| {
+            r.render(&mut pixels, 860);
+        });
+        let bytes: Vec<u8> = pixels.iter().flat_map(|p| [p.blue, p.green, p.red, 255]).collect();
+        std::fs::write(dir.join("studio-small_860x610.raw"), bytes).unwrap();
     }
 
     #[test]

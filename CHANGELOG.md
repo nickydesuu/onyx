@@ -2,6 +2,10 @@
 
 Each section becomes the notes of its release, shown in Onyx Studio before updating.
 
+## 0.7.3
+
+- English or Spanish from the side menu of Onyx Studio, on any page. To follow the language of Windows again, choose Automatic under Behavior.
+
 ## 0.7.2
 
 - Onyx opens as soon as you sign in, instead of waiting for its turn behind the other programs that start with Windows.

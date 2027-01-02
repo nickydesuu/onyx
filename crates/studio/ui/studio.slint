@@ -13,7 +13,10 @@ component NavItem inherits Rectangle {
     callback clicked();
     accessible-role: button;
     accessible-label: root.text;
-    height: 40px;
+    // Smaller in a low window, so that everything under them fits.
+    min-height: 28px;
+    preferred-height: 40px;
+    max-height: 40px;
     border-radius: 11px;
     background: root.selected ? #ffffff1a : (touch.has-hover ? Ink.hover : transparent);
     animate background { duration: 120ms; }
@@ -123,7 +126,7 @@ export component Studio inherits Window {
     preferred-width: 1000px;
     preferred-height: 740px;
     min-width: 860px;
-    min-height: 560px;
+    min-height: 610px;
     background: Ink.bg;
     default-font-family: "Segoe UI Variable Text";
     default-font-size: 14px;
@@ -174,6 +177,17 @@ export component Studio inherits Window {
                 NavItem { icon: "\u{e896}"; text: Cfg.t("Actualizaciones", "Updates"); selected: root.page == 5; clicked => { root.page = 5; } }
                 Rectangle { vertical-stretch: 1; }
                 if Cfg.message != "": Hint { text: Cfg.message; color: #ffb4a8; }
+                // In both languages, so that anyone finds it.
+                Segmented {
+                    cell: 91px;
+                    options: ["Español", "English"];
+                    current: Cfg.es ? 0 : 1;
+                    picked(i) => {
+                        Cfg.language = i + 1;
+                        Cfg.edited();
+                    }
+                }
+                Rectangle { height: 6px; }
                 Rectangle {
                     height: 62px;
                     border-radius: 14px;
