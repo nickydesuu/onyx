@@ -26,7 +26,7 @@ A minimalist taskbar, launcher and desktop menu for Windows 11, written in Rust.
 - **Its own desktop menu**, with room for your own commands.
 - **Onyx Studio**, a visual editor that applies every change to the real bar at once. Nothing stays running when you close it.
 - **English and Spanish.**
-- About 20 MB of memory and no measurable CPU use while idle.
+- About 30 MB of memory in Task Manager and no measurable CPU use while idle.
 
 ## Install
 
